@@ -1,3 +1,5 @@
+"""SQLAlchemy models and helpers for reading and writing the shared cache."""
+
 import json
 from datetime import datetime, timezone
 
@@ -19,12 +21,16 @@ class Student(db.Model):
 
 
 class InvoicedEvent(db.Model):
+    """Track billed lessons by event key, including records from legacy imports."""
+
     __tablename__ = "invoiced_event"
 
     event_key = db.Column(db.String(500), primary_key=True)
 
 
 class InvoiceDocument(db.Model):
+    """Store invoice PDFs and the text summary in the same archive."""
+
     __tablename__ = "invoice_document"
 
     filename = db.Column(db.String(255), primary_key=True)
@@ -85,6 +91,7 @@ def load_agenda_events():
 
 
 def save_sync(raw_lines, agenda_events):
+    """Commit the billing queue and calendar view in the same transaction."""
     write_cache(RAW_EVENTS_KEY, "\n".join(raw_lines))
     write_cache(AGENDA_EVENTS_KEY, json.dumps(agenda_events, ensure_ascii=False))
     db.session.commit()

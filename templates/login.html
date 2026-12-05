@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+    <title>Connexion</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">
+</head>
+<body>
+    <div class="card">
+        <h2>App Guitare</h2>
+        {% with messages = get_flashed_messages() %}
+            {% for message in messages %}<div class="warning">{{ message }}</div>{% endfor %}
+        {% endwith %}
+        <form method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="text" name="username" placeholder="Nom" autocomplete="username" autofocus>
+            <input type="password" name="password" placeholder="Mot de passe" autocomplete="current-password">
+            <button type="submit">Entrer</button>
+        </form>
+    </div>
+</body>
+</html>

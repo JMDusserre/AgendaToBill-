@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='agenda.js') }}"></script>
+{% endblock %}
+
+{% block content %}
+<h2>📅 Mon Agenda</h2>
+<div class="card" style="padding: 15px 10px;">
+    <div class="calendar-header">
+        <button class="calendar-btn" onclick="changeMonth(-1)">Précédent</button>
+        <div id="monthYear" class="calendar-title"></div>
+        <button class="calendar-btn" onclick="changeMonth(1)">Suivant</button>
+    </div>
+    <div class="calendar-grid">
+        <div class="day-name">Lun</div><div class="day-name">Mar</div><div class="day-name">Mer</div>
+        <div class="day-name">Jeu</div><div class="day-name">Ven</div><div class="day-name">Sam</div><div class="day-name">Dim</div>
+    </div>
+    <div id="calendarGrid" class="calendar-grid"></div>
+</div>
+
+<div style="display: flex; justify-content: center; gap: 15px; font-size: 11px; margin-bottom: 20px; font-weight: 600;">
+    <div style="display: flex; align-items: center; gap: 5px;"><div style="width: 10px; height: 10px; background: #d4edda; border-radius: 2px;"></div> Terminé</div>
+    <div style="display: flex; align-items: center; gap: 5px;"><div style="width: 10px; height: 10px; background: #fff3cd; border-radius: 2px;"></div> En cours</div>
+    <div style="display: flex; align-items: center; gap: 5px;"><div style="width: 10px; height: 10px; background: #cce5ff; border-radius: 2px;"></div> À venir</div>
+</div>
+
+<script id="agenda-events" type="application/json">{{ agenda_events | tojson }}</script>
+{% endblock %}

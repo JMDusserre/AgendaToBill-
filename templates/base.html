@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+    <title>App Guitare</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+    {% block scripts %}{% endblock %}
+</head>
+<body>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+            <div class="{{ 'success' if category == 'success' else 'warning' }}">{{ message }}</div>
+        {% endfor %}
+    {% endwith %}
+    {% for note in notices or [] %}
+        <div class="warning">{{ note }}</div>
+    {% endfor %}
+
+    {% block content %}{% endblock %}
+
+    <div class="nav-bar">
+        <form action="/logout" method="POST" style="margin:0;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="logout-btn">Déconnexion</button>
+        </form>
+        <a href="/" class="nav-item {% if page == 'factures' %}active{% endif %}">
+            <span class="nav-icon">🧾</span><span>Factures</span>
+        </a>
+        <a href="/agenda" class="nav-item {% if page == 'agenda' %}active{% endif %}">
+            <span class="nav-icon">📅</span><span>Agenda</span>
+        </a>
+        <a href="/clients" class="nav-item {% if page == 'clients' %}active{% endif %}">
+            <span class="nav-icon">👥</span><span>Clients</span>
+        </a>
+    </div>
+</body>
+</html>

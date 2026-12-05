@@ -1,3 +1,5 @@
+"""Rules for identifying calendar lessons and matching them to students."""
+
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -12,7 +14,7 @@ SELECTION_KEYWORDS = ("cours", "rdv", "coaching", "consultation")
 
 
 def fold_text(value):
-    """Texte comparable : minuscules, sans accents."""
+    """Normalize text for case- and accent-insensitive comparisons."""
     text = unicodedata.normalize("NFD", value or "")
     text = "".join(char for char in text if unicodedata.category(char) != "Mn")
     text = text.lower().replace("’", "'").replace("`", "'")
@@ -22,19 +24,19 @@ def fold_text(value):
 
 
 def fold_name(value):
-    """Nom comparable : minuscules, sans accents, préfixe « cours » retiré une fois."""
+    """Normalize a student name and strip one leading 'cours' prefix."""
     return re.sub(r"^cours\b\s*", "", fold_text(value)).strip()
 
 
 def is_all_day(start, end):
-    """Vrai pour un événement sur une date seule ou d'une durée d'au moins un jour."""
+    """Treat date-only events and events lasting at least 24 hours as all-day."""
     if not isinstance(start, datetime) or not isinstance(end, datetime):
         return True
     return (as_utc(end) - as_utc(start)) >= timedelta(days=1)
 
 
 def pre_selected(title, students):
-    """Coche proposée si le titre évoque un cours ou contient un élève connu."""
+    """Preselect events with a lesson keyword or a known student's name."""
     folded = fold_text(title)
     if any(re.search(rf"\b{keyword}\b", folded) for keyword in SELECTION_KEYWORDS):
         return True
@@ -46,6 +48,7 @@ def pre_selected(title, students):
 
 
 def ensure_aware(dt):
+    """Interpret calendar timestamps without a timezone as Paris local time."""
     if dt.tzinfo is None:
         return dt.replace(tzinfo=PARIS)
     return dt
@@ -77,14 +80,14 @@ def paris_date(dt):
 
 
 def starts_before_day(start, day):
-    """Vrai si le cours commence un jour de Paris strictement avant `day`."""
+    """Check whether the lesson starts before the given calendar day in Paris."""
     if day is None:
         return False
     return as_utc(start).astimezone(PARIS).date() < day
 
 
 def expand_occurrences(start, end, rrule_text=None, exdates=None, window_start=None, window_end=None):
-    """Déplie une récurrence dans la fenêtre demandée. Sans règle, rend le créneau s'il la croise."""
+    """Expand a recurrence in the requested window, honoring excluded dates."""
     start = ensure_aware(start)
     end = ensure_aware(end)
     duration = end - start
@@ -119,6 +122,7 @@ def should_keep_previous_events(new_count, previous_raw):
 
 
 def event_key(start, end, raw_name):
+    """Build the stored billing key from UTC timestamps and the normalized title."""
     return f"{as_utc(start).isoformat()}|{as_utc(end).isoformat()}|{fold_name(raw_name)}"
 
 
@@ -135,6 +139,7 @@ def parse_event_line(line):
 
 
 def match_student(raw_name, students):
+    """Return a single matching student or an explanation for the review screen."""
     folded = fold_name(raw_name)
     if not folded:
         return None, "Nom d'élève vide."

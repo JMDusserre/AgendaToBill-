@@ -1,3 +1,5 @@
+"""Create invoice PDFs and maintain the archive and monthly billing summary."""
+
 import os
 import re
 import zlib
@@ -50,7 +52,7 @@ def pdf_plain_text(content):
 
 
 def course_moment(filename, created_at=None):
-    """Date du cours imprimée dans le nom du fichier, sinon la date d'enregistrement."""
+    """Read the lesson date from the filename, falling back to the storage date."""
     match = _COURSE_STAMP.search(filename or "")
     if match:
         day, month, year, hm = match.groups()
@@ -75,7 +77,7 @@ def filename_with_number(filename, number):
 
 
 def replace_invoice_label(content, number):
-    """Met à jour « Facture n° … » sans changer la longueur du flux PDF."""
+    """Replace the printed invoice label when the replacement has the same width in bytes."""
     label = f"Facture n° {number}".encode("latin-1")
     raw = bytes(content or b"")
 
@@ -230,6 +232,7 @@ def store_recap(text):
 
 
 def invoice_amount(row):
+    """Recover the amount from the PDF when a legacy document lacks metadata."""
     if row.montant is not None:
         return float(row.montant)
     amount = amount_in_pdf_bytes(row.content)
@@ -240,7 +243,7 @@ def invoice_amount(row):
 
 
 def refresh_urssaf_recap():
-    """Réécrit le récapitulatif avec le total facturé de chaque mois."""
+    """Summarize invoiced amounts by lesson month."""
     rows = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
     totals = {}
     for row in rows:
@@ -267,7 +270,7 @@ def refresh_urssaf_recap():
 
 
 def assign_invoice_numbers():
-    """Numérote les factures sans numéro, dans l'ordre de la date du cours."""
+    """Align archive numbers with lesson dates, including existing numbers."""
     rows = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
     rows.sort(key=lambda row: (
         course_moment(row.filename, row.created_at) or datetime.min.replace(tzinfo=timezone.utc),
@@ -289,6 +292,7 @@ def assign_invoice_numbers():
         })
     if already_ok or not plan:
         return
+    # Free the existing filenames and numbers before assigning their replacements.
     for index, item in enumerate(plan):
         db.session.execute(
             text("UPDATE invoice_document SET invoice_number = NULL, filename = :tmp WHERE filename = :old"),
@@ -313,6 +317,7 @@ def assign_invoice_numbers():
 
 
 def process_events(selected_keys):
+    """Generate invoices for the selected, known and previously unbilled lessons."""
     student_db = students_map()
     result = {"created": 0, "skipped": 0, "warnings": [], "files": []}
     selected = {key for key in (selected_keys or []) if key}
@@ -372,6 +377,7 @@ def process_events(selected_keys):
                 end,
                 key,
             )
+            # Keep each invoice and its billed-event marker in the same transaction.
             db.session.add(InvoicedEvent(event_key=key))
             db.session.commit()
             invoiced.add(key)

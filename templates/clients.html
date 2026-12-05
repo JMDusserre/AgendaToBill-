@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block scripts %}
+<script defer src="{{ url_for('static', filename='clients.js') }}"></script>
+{% endblock %}
+
+{% block content %}
+<h2>👥 Base Élèves</h2>
+
+<div class="card" style="background: #eef7ff; border: 1px solid #b6d4fe;">
+    <h3 style="margin-top: 0; font-size: 16px; color: #0056b3;">Ajouter / Modifier un élève</h3>
+    <form action="/clients/save" method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" id="form-original" name="original" value="">
+        <div class="form-group">
+            <label>Nom de l'élève (agenda)</label>
+            <input type="text" id="form-eleve" name="eleve" required>
+        </div>
+        <div class="form-group">
+            <label>Tarif horaire (€)</label>
+            <input type="number" id="form-tarif" name="tarif" step="0.5" required>
+        </div>
+        <div class="form-group">
+            <label>Contact facturation (Parent)</label>
+            <input type="text" id="form-parent" name="parent">
+        </div>
+        <div class="form-group">
+            <label>Adresse postale</label>
+            <input type="text" id="form-adresse" name="adresse">
+        </div>
+        <button type="submit" class="btn" style="padding: 12px; font-size: 15px;">Enregistrer la fiche</button>
+        <button type="button" class="btn-edit" onclick="resetClientForm()">Nouvelle fiche</button>
+    </form>
+</div>
+
+{% for nom, data in students.items() %}
+<div class="card">
+    <div style="font-weight: 700; font-size: 18px; margin-bottom: 5px;">{{ nom.title() }}</div>
+    <div style="font-size: 14px; color: #3a3a3c;">
+        Tarif : {{ data.tarif }} €/h<br>
+        {% if data.parent %}Contact : {{ data.parent }}<br>{% endif %}
+        {% if data.adresse %}Adresse : {{ data.adresse }}{% endif %}
+    </div>
+
+    {% if client_invoices[nom] %}
+        <div class="section-title">Historique des factures</div>
+        <ul class="archive-list" style="margin-top: 5px;">
+        {% for file in client_invoices[nom] %}
+            <li>
+                <a href="/view/{{ file }}" target="_blank" style="font-size: 14px;">📄 {{ file }}</a>
+                <form action="/delete_file" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer la facture de {{ nom.title() }} ?');">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="filename" value="{{ file }}">
+                    <button type="submit" class="delete-icon" title="Supprimer">🗑️</button>
+                </form>
+            </li>
+        {% endfor %}
+        </ul>
+    {% endif %}
+
+    <div class="action-group" style="align-items: center;">
+        <button type="button" class="btn-edit" style="flex: 1;"
+                onclick="editClient(this)"
+                data-nom="{{ nom }}"
+                data-tarif="{{ data.tarif }}"
+                data-parent="{{ data.parent }}"
+                data-adresse="{{ data.adresse }}">
+            ✏️ Modifier
+        </button>
+        <form action="/clients/delete" method="POST" style="margin: 0;" onsubmit="return confirm('Supprimer définitivement la fiche de {{ nom.title() }} ?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="eleve" value="{{ nom }}">
+            <button type="submit" class="delete-icon" style="font-size: 20px; padding: 10px;" title="Supprimer">🗑️</button>
+        </form>
+    </div>
+</div>
+{% endfor %}
+{% endblock %}

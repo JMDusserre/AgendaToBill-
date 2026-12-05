@@ -3,6 +3,7 @@ import tempfile
 import unittest
 import zlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest import mock
 
 import agendatobill.pdf_generator as pdf_generator
@@ -146,24 +147,36 @@ class BillingTests(unittest.TestCase):
         self.assertEqual(pdf_generator.amount_in_pdf_bytes(pdf), 22.5)
 
     def test_process_events_does_not_invent_a_rate_or_rebill(self):
-        db_file = tempfile.NamedTemporaryFile(prefix="agendatobill-", suffix=".sqlite", delete=False)
-        db_file.close()
-        os.environ["AGENDA_DATABASE_URL"] = "sqlite:///" + db_file.name
-        try:
+        # Importing app runs storage setup, so point it at a temporary directory first.
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch("agendatobill.paths.ROOT", Path(directory)),
+            mock.patch.dict(os.environ, {
+                "AGENDA_DATABASE_URL": f"sqlite:///{directory}/test.sqlite3",
+                "AGENDA_DATA_DIR": f"{directory}/data",
+                "AGENDA_INVOICE_DIR": f"{directory}/invoices",
+                "STARTING_INVOICE_NUMBER": "1",
+            }),
+        ):
             import app as webapp
-            from agendatobill.models import InvoiceDocument, InvoicedEvent, Student, SyncCache, db
+            from agendatobill.models import InvoiceDocument, InvoicedEvent, Student, db, save_sync
 
+            self.assertEqual(
+                webapp.app.config["SQLALCHEMY_DATABASE_URI"],
+                f"sqlite:///{directory}/test.sqlite3",
+            )
             events = "\n".join([
                 "2026-11-04T17:00:00+01:00|2026-11-04T18:00:00+01:00|Cours Camille Martin",
                 "2026-11-04T19:00:00+01:00|2026-11-04T20:30:00+01:00|Cours Camille Martin",
                 "2026-11-05T17:00:00+01:00|2026-11-05T18:00:00+01:00|Cours Inconnu",
             ])
             with webapp.app.app_context():
-                db.drop_all()
-                db.create_all()
                 db.session.add(Student(nom="camille martin", tarif=40, parent="", adresse=""))
-                db.session.add(SyncCache(key="raw_events", data_text=events))
-                db.session.commit()
+                save_sync(events.splitlines(), [{
+                    "iso_start": "2026-11-04T16:00:00+00:00",
+                    "summary": "Cours Camille <Martin>",
+                    "status": "terminé",
+                }])
 
                 keys = [
                     event_key(*parse_event_line(line))
@@ -236,11 +249,24 @@ class BillingTests(unittest.TestCase):
                 self.assertTrue(numbered[0].filename.endswith("_n1.pdf"))
 
                 with mock.patch.object(webapp, "fetch_icloud_events", return_value=None):
-                    page = client.get("/")
-                self.assertEqual(page.status_code, 200)
-                self.assertIn(b"Valider la s\xc3\xa9lection et G\xc3\xa9n\xc3\xa9rer les factures", page.data)
-                self.assertIn(b'name="event_ids"', page.data)
-                self.assertIn(b"checked", page.data)
+                    invoices = client.get("/")
+                    agenda = client.get("/agenda")
+                clients = client.get("/clients")
+                login = webapp.app.test_client().get("/login")
+                for response in (invoices, agenda, clients, login):
+                    self.assertEqual(response.status_code, 200)
+                self.assertIn("Valider la sélection et Générer les factures", invoices.get_data(as_text=True))
+                self.assertIn(b'name="event_ids"', invoices.data)
+                self.assertIn(b"checked", invoices.data)
+                self.assertIn(b"/static/app.css", invoices.data)
+                self.assertIn(b"/static/agenda.js", agenda.data)
+                self.assertIn(r"Cours Camille \u003cMartin\u003e", agenda.get_data(as_text=True))
+                self.assertIn(b"/static/clients.js", clients.data)
+                self.assertIn(b"Camille Martin", clients.data)
+                self.assertIn(b"/static/login.css", login.data)
+                for filename in ("app.css", "agenda.js", "clients.js", "login.css"):
+                    with client.get(f"/static/{filename}") as asset:
+                        self.assertEqual(asset.status_code, 200)
                 ignored = client.post("/generate", data={
                     "csrf_token": "token-test",
                     "event_ids": keys[2],
@@ -250,9 +276,6 @@ class BillingTests(unittest.TestCase):
                     InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).count(),
                     3,
                 )
-        finally:
-            os.environ.pop("AGENDA_DATABASE_URL", None)
-            os.remove(db_file.name)
 
 
 if __name__ == "__main__":

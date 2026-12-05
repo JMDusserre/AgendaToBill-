@@ -1,3 +1,5 @@
+"""Resolve the local configuration, SQLite database and legacy import paths."""
+
 import os
 from pathlib import Path
 

@@ -1,3 +1,5 @@
+"""Manually check the iCloud connection and print matching lesson events."""
+
 import os
 import sys
 from pathlib import Path

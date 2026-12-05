@@ -1,0 +1,376 @@
+body {
+    font-family: -apple-system, system-ui, sans-serif;
+    padding: 20px 20px 80px 20px;
+    margin: auto;
+    background: #f2f2f7;
+    color: #1c1c1e;
+}
+
+h2 {
+    margin-top: 0;
+}
+
+.card {
+    background: white;
+    border-radius: 12px;
+    padding: 15px;
+    margin-bottom: 20px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+}
+
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 15px;
+    font-size: 14px;
+}
+
+th, td {
+    padding: 10px 5px;
+    border-bottom: 1px solid #e5e5ea;
+    text-align: left;
+}
+
+.btn {
+    display: block;
+    width: 100%;
+    padding: 16px;
+    background: #007AFF;
+    color: white;
+    text-align: center;
+    border: none;
+    border-radius: 12px;
+    font-size: 17px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    margin-bottom: 10px;
+    box-sizing: border-box;
+}
+
+.btn:active {
+    background: #0056b3;
+}
+
+.btn-success {
+    background: #34c759;
+}
+
+.btn-success:active {
+    background: #28a745;
+}
+
+.action-group {
+    display: flex;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+.btn-edit {
+    background: #e5e5ea;
+    color: #000;
+    padding: 10px;
+    border: none;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    flex: 1;
+    text-align: center;
+}
+
+.delete-icon {
+    background: none;
+    border: none;
+    cursor: pointer;
+    color: #ff3b30;
+    font-size: 16px;
+    padding: 5px 10px;
+}
+
+.total {
+    font-size: 22px;
+    font-weight: 700;
+    text-align: right;
+    color: #000;
+    margin-top: 10px;
+}
+
+.success {
+    background: #d4edda;
+    color: #155724;
+    padding: 15px;
+    border-radius: 12px;
+    font-weight: bold;
+    margin-bottom: 20px;
+    text-align: center;
+}
+
+.warning {
+    background: #fff3cd;
+    color: #856404;
+    padding: 15px;
+    border-radius: 12px;
+    font-weight: 600;
+    margin-bottom: 12px;
+    text-align: center;
+}
+
+.form-group {
+    margin-bottom: 15px;
+}
+
+label {
+    display: block;
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 5px;
+    color: #3a3a3c;
+}
+
+input[type="text"], input[type="number"], input[type="email"] {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #c7c7cc;
+    border-radius: 8px;
+    font-size: 16px;
+    box-sizing: border-box;
+}
+
+.search-bar {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 15px;
+}
+
+.search-bar input {
+    flex: 1;
+    padding: 10px;
+    border: 1px solid #c7c7cc;
+    border-radius: 8px;
+    font-size: 15px;
+}
+
+.search-bar button {
+    background: #007AFF;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 0 15px;
+    font-size: 16px;
+    cursor: pointer;
+}
+
+.nav-bar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: rgba(255,255,255,0.9);
+    backdrop-filter: blur(10px);
+    border-top: 1px solid #c7c7cc;
+    display: flex;
+    justify-content: space-around;
+    padding: 10px 0 25px 0;
+    z-index: 1000;
+}
+
+.nav-item {
+    text-decoration: none;
+    color: #8e8e93;
+    font-size: 12px;
+    text-align: center;
+    font-weight: 500;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 33%;
+}
+
+.logout-btn {
+    position: absolute;
+    top: 4px;
+    right: 12px;
+    background: none;
+    border: none;
+    color: #8e8e93;
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0;
+}
+
+.nav-item.active {
+    color: #007AFF;
+}
+
+.nav-icon {
+    font-size: 24px;
+    margin-bottom: 4px;
+}
+
+.archive-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.archive-list li {
+    padding: 12px 0;
+    border-bottom: 1px solid #e5e5ea;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.archive-list li:last-child {
+    border-bottom: none;
+}
+
+.archive-list a {
+    text-decoration: none;
+    color: #007AFF;
+    font-weight: 500;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    flex: 1;
+    word-break: break-all;
+    margin-right: 10px;
+}
+
+details {
+    margin-top: 6px;
+}
+
+summary {
+    cursor: pointer;
+    padding: 8px 0;
+    font-weight: 700;
+    color: #0056b3;
+    outline: none;
+}
+
+summary:focus {
+    outline: none;
+}
+
+.section-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #8e8e93;
+    margin-top: 15px;
+    border-top: 1px solid #e5e5ea;
+    padding-top: 10px;
+    text-transform: uppercase;
+}
+
+.calendar-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 15px;
+}
+
+.calendar-btn {
+    background: #e5e5ea;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-size: 13px;
+}
+
+.calendar-title {
+    font-size: 16px;
+    font-weight: 600;
+    text-transform: capitalize;
+}
+
+.calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 5px;
+}
+
+.day-name {
+    text-align: center;
+    font-size: 10px;
+    font-weight: 600;
+    color: #8e8e93;
+    margin-bottom: 5px;
+    text-transform: uppercase;
+}
+
+.day-cell {
+    background: white;
+    border-radius: 6px;
+    min-height: 75px;
+    padding: 4px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.urssaf-box {
+    background: #f3faf3;
+    border: 1px solid #c8e6c9;
+    border-radius: 8px;
+    padding: 10px;
+    margin: 8px 0 4px 0;
+}
+
+.urssaf-total {
+    font-weight: 700;
+}
+
+.pick {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+}
+
+.row-note {
+    display: block;
+    color: #8e8e93;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.day-empty {
+    background: transparent;
+    box-shadow: none;
+}
+
+.day-num {
+    font-size: 12px;
+    font-weight: 600;
+    color: #1c1c1e;
+    margin-bottom: 2px;
+}
+
+.event-block {
+    font-size: 9px;
+    padding: 3px;
+    border-radius: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.2;
+}
+
+.c-termine {
+    background: #d4edda;
+    color: #155724;
+}
+
+.c-encours {
+    background: #fff3cd;
+    color: #856404;
+}
+
+.c-avenir {
+    background: #cce5ff;
+    color: #004085;
+}

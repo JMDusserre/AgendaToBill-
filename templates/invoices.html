@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h2>🎸 Facturation</h2>
+{% if preview_data %}
+    <form action="/generate" method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="card">
+            <p style="font-size: 13px; color: #8e8e93; margin-top: 0; margin-bottom: 15px;">
+                Coche les événements à facturer. Les cases déjà cochées correspondent à un titre reconnu.
+            </p>
+            <table>
+                <tr><th></th><th>Événement</th><th>Date</th><th>Durée</th><th>€</th></tr>
+                {% for row in preview_data %}
+                <tr>
+                    <td><input class="pick" type="checkbox" name="event_ids" value="{{ row.event_key }}" {% if row.pre_selected %}checked{% endif %}></td>
+                    <td>{{ row.nom }}{% if row.note %}<span class="row-note">{{ row.note }}</span>{% endif %}</td>
+                    <td>{{ row.date }}</td>
+                    <td>{{ row.duree }}h</td>
+                    <td>{{ row.montant }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+            <div class="total">En attente : {{ total }} €</div>
+        </div>
+        <button type="submit" class="btn">Valider la sélection et Générer les factures</button>
+    </form>
+{% else %}
+    <div class="card" style="text-align: center; color: #8e8e93; font-size: 14px;">
+        Aucun événement n'est en attente de validation.
+    </div>
+{% endif %}
+
+<div class="card">
+    <h3 style="margin-top: 0; font-size: 16px; text-transform: uppercase; color: #8e8e93;">📄 Base documentaire globale</h3>
+
+    <form action="/" method="GET" class="search-bar">
+        <input type="text" name="search" placeholder="Rechercher (ex: URSSAF, Nom)..." value="{{ search_query }}">
+        <button type="submit">🔍</button>
+        {% if search_query %}
+            <a href="/" class="btn-edit" style="margin-top: 0; padding: 10px; text-decoration: none; width: auto; flex: none;">❌</a>
+        {% endif %}
+    </form>
+
+    {% if archives %}
+        {% for group in archives %}
+        <details {% if loop.first %}open{% endif %}>
+            <summary>{{ group.month }}</summary>
+            <div class="urssaf-box">
+                <div class="urssaf-total">Chiffre d'affaires acté : {{ group.urssaf }} €</div>
+            </div>
+            <ul class="archive-list">
+            {% for item in group.files %}
+                <li>
+                    <a href="/view/{{ item.filename }}" target="_blank" style="display: flex; align-items: center; text-decoration: none;">
+                        {% if item.student %}
+                            <span style="background: #eef7ff; color: #0056b3; padding: 4px 8px; border-radius: 6px; font-size: 11px; margin-right: 10px; font-weight: 600; border: 1px solid #b6d4fe; white-space: nowrap;">
+                                🎓 {{ item.student }}
+                            </span>
+                        {% endif %}
+                        <span style="font-size: 14px; color: #007AFF; word-break: break-all;">📄 {{ item.filename }}</span>
+                    </a>
+                    <form action="/delete_file" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer ce fichier définitivement ?');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="filename" value="{{ item.filename }}">
+                        <button type="submit" class="delete-icon" title="Supprimer">🗑️</button>
+                    </form>
+                </li>
+            {% endfor %}
+            </ul>
+        </details>
+        {% endfor %}
+        <form action="/download_zip" method="POST" style="margin-top: 20px;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-success">2. Télécharger l'archive ZIP</button>
+        </form>
+    {% else %}
+        <div style="color: #8e8e93; font-size: 14px; text-align: center; margin-top: 15px;">Aucun document trouvé.</div>
+    {% endif %}
+</div>
+{% endblock %}
