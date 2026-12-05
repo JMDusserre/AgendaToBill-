@@ -3,12 +3,14 @@
 import json
 import os
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from sqlalchemy import inspect, text
 
 from agendatobill.models import (
     AGENDA_EVENTS_KEY,
     RAW_EVENTS_KEY,
+    InvoiceCounter,
     InvoiceDocument,
     InvoicedEvent,
     Student,
@@ -16,7 +18,6 @@ from agendatobill.models import (
     db,
 )
 from agendatobill.paths import data_file, invoice_dir
-from agendatobill.pdf_generator import assign_invoice_numbers
 
 
 def database_uri():
@@ -102,7 +103,8 @@ def import_legacy_files():
         if agenda_path.is_file():
             db.session.add(SyncCache(key=AGENDA_EVENTS_KEY, data_text=agenda_path.read_text(encoding="utf-8")))
 
-    if InvoiceDocument.query.count() == 0:
+    # Once the counter exists, an empty archive may be the result of deletions.
+    if InvoiceDocument.query.count() == 0 and db.session.get(InvoiceCounter, 1) is None:
         folder = invoice_dir()
         if folder.is_dir():
             for path in folder.iterdir():
@@ -123,4 +125,19 @@ def initialize_database():
     db.create_all()
     ensure_invoice_columns()
     import_legacy_files()
-    assign_invoice_numbers()
+    db.session.execute(text(
+        "INSERT INTO calendar_connection (id, revision) VALUES (1, :revision) "
+        "ON CONFLICT (id) DO NOTHING"
+    ), {"revision": uuid4().hex})
+    # Move the existing ciphertext without requiring the encryption key at startup.
+    db.session.execute(text(
+        "INSERT INTO saved_calendar (provider, credentials) "
+        "SELECT provider, credentials FROM calendar_connection "
+        "WHERE id = 1 AND provider IN ('icloud', 'google') AND credentials IS NOT NULL "
+        "ON CONFLICT (provider) DO NOTHING"
+    ))
+    db.session.execute(text(
+        "UPDATE calendar_connection SET credentials = NULL "
+        "WHERE id = 1 AND provider IN ('icloud', 'google') AND credentials IS NOT NULL"
+    ))
+    db.session.commit()

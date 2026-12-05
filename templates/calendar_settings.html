@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% macro activate_saved(provider_id, label) %}
+    {% if provider_id in available and provider != provider_id %}
+        <form method="post" action="{{ url_for('calendar_settings.activate_saved', provider=provider_id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="calendar_revision" value="{{ revision }}">
+            <button class="btn" type="submit" {% if not storage_ready %}disabled{% endif %}>{{ label }}</button>
+        </form>
+    {% endif %}
+{% endmacro %}
+
+{% block content %}
+<main class="calendar-settings">
+    <h2>Connecter mon agenda</h2>
+    {% if provider_label %}
+        <p>Source active <strong>{{ provider_label }}{% if provider == 'google' and google_name %} · {{ google_name }}{% endif %}</strong></p>
+    {% endif %}
+    {% if not storage_ready %}
+        <p class="warning">Définis une <code>SECRET_KEY</code> permanente dans <code>.env</code>, puis relance AgendaToBill pour enregistrer une connexion.</p>
+    {% endif %}
+
+    <div class="calendar-providers">
+        <section class="card" aria-labelledby="icloud-heading">
+            <h3 id="icloud-heading">Apple iCloud</h3>
+            {{ activate_saved('icloud', 'Activer Apple iCloud') }}
+            {% if 'icloud' in available %}
+                <details>
+                    <summary>Modifier la connexion Apple</summary>
+            {% endif %}
+            <form method="post" action="{{ url_for('calendar_settings.connect_icloud') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="calendar_revision" value="{{ revision }}">
+                <div class="form-group">
+                    <label for="apple-email">Adresse du compte Apple</label>
+                    <input type="email" id="apple-email" name="email" autocomplete="username" maxlength="254" required>
+                </div>
+                <div class="form-group">
+                    <label for="apple-password">Mot de passe pour application</label>
+                    <input type="password" id="apple-password" name="password" autocomplete="new-password" maxlength="256" required>
+                    <a class="calendar-help" href="https://support.apple.com/fr-fr/102654" rel="noreferrer">Générer un mot de passe pour application</a>
+                </div>
+                <button class="btn" type="submit" {% if not storage_ready %}disabled{% endif %}>Connecter Apple iCloud</button>
+            </form>
+            {% if 'icloud' in available %}
+                </details>
+            {% endif %}
+        </section>
+
+        <section class="card" aria-labelledby="google-heading">
+            <h3 id="google-heading">Google Agenda</h3>
+            {% if google_name and provider != 'google' %}
+                <p>{{ google_name }}</p>
+            {% endif %}
+            {{ activate_saved('google', 'Activer Google Agenda') }}
+            {% if calendars %}
+                <form method="post" action="{{ url_for('calendar_settings.select_google_calendar') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <div class="form-group">
+                        <label for="google-calendar">Agenda à synchroniser</label>
+                        <select id="google-calendar" name="calendar_id" required>
+                            <option value="">Choisir un agenda</option>
+                            {% for calendar in calendars %}
+                                <option value="{{ calendar.id }}">{{ calendar.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <button class="btn" type="submit">Activer cet agenda</button>
+                </form>
+            {% elif 'google' not in available %}
+                <p>Autorise la lecture chez Google, puis choisis l’agenda à synchroniser.</p>
+                {% if not google_configured %}
+                    <p class="calendar-help">Renseigne les paramètres OAuth Google dans <code>.env</code> et relance AgendaToBill.</p>
+                {% endif %}
+            {% endif %}
+            <form method="post" action="{{ url_for('calendar_settings.start_google') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="{{ 'btn-edit' if calendars or 'google' in available else 'btn' }}" type="submit" {% if not google_configured or not storage_ready %}disabled{% endif %}>
+                    {% if calendars or 'google' in available %}Modifier la connexion Google{% else %}Connecter Google Agenda{% endif %}
+                </button>
+            </form>
+        </section>
+    </div>
+</main>
+{% endblock %}

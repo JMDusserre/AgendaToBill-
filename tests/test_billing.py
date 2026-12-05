@@ -152,14 +152,17 @@ class BillingTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             mock.patch("agendatobill.paths.ROOT", Path(directory)),
             mock.patch.dict(os.environ, {
+                "AGENDA_ENV_FILE": f"{directory}/.env",
                 "AGENDA_DATABASE_URL": f"sqlite:///{directory}/test.sqlite3",
                 "AGENDA_DATA_DIR": f"{directory}/data",
                 "AGENDA_INVOICE_DIR": f"{directory}/invoices",
                 "STARTING_INVOICE_NUMBER": "1",
+                "ICLOUD_EMAIL": "calendar-test@example.invalid",
+                "ICLOUD_PASSWORD": "fake-app-password",
             }),
         ):
             import app as webapp
-            from agendatobill.models import InvoiceDocument, InvoicedEvent, Student, db, save_sync
+            from agendatobill.models import CalendarConnection, InvoiceDocument, InvoicedEvent, Student, db, save_sync
 
             self.assertEqual(
                 webapp.app.config["SQLALCHEMY_DATABASE_URI"],
@@ -228,27 +231,9 @@ class BillingTests(unittest.TestCase):
                 self.assertEqual(third["created"], 1)
                 self.assertEqual(third["skipped"], 1)
                 pdfs = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
-                self.assertEqual(sorted(row.invoice_number for row in pdfs), [1, 2])
+                self.assertEqual(sorted(row.invoice_number for row in pdfs), [1, 3])
 
-                db.session.add(InvoiceDocument(
-                    filename="Facture_Camille_Martin_01-11-2026.pdf",
-                    content=b"%PDF-1.3",
-                    created_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
-                    montant=10,
-                ))
-                db.session.commit()
-                pdf_generator.assign_invoice_numbers()
-                numbered = (
-                    InvoiceDocument.query
-                    .filter(InvoiceDocument.filename.endswith(".pdf"))
-                    .order_by(InvoiceDocument.invoice_number)
-                    .all()
-                )
-                self.assertEqual([row.invoice_number for row in numbered], [1, 2, 3])
-                self.assertIn("01-11-2026", numbered[0].filename)
-                self.assertTrue(numbered[0].filename.endswith("_n1.pdf"))
-
-                with mock.patch.object(webapp, "fetch_icloud_events", return_value=None):
+                with mock.patch.object(webapp, "sync_active_calendar", return_value=[]):
                     invoices = client.get("/")
                     agenda = client.get("/agenda")
                 clients = client.get("/clients")
@@ -257,7 +242,8 @@ class BillingTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                 self.assertIn("Valider la sélection et Générer les factures", invoices.get_data(as_text=True))
                 self.assertIn(b'name="event_ids"', invoices.data)
-                self.assertIn(b"checked", invoices.data)
+                self.assertIn(b"disabled", invoices.data)
+                self.assertIn("Associer ou créer un client", invoices.get_data(as_text=True))
                 self.assertIn(b"/static/app.css", invoices.data)
                 self.assertIn(b"/static/agenda.js", agenda.data)
                 self.assertIn(r"Cours Camille \u003cMartin\u003e", agenda.get_data(as_text=True))
@@ -269,12 +255,13 @@ class BillingTests(unittest.TestCase):
                         self.assertEqual(asset.status_code, 200)
                 ignored = client.post("/generate", data={
                     "csrf_token": "token-test",
+                    "calendar_revision": db.session.get(CalendarConnection, 1).revision,
                     "event_ids": keys[2],
                 })
                 self.assertEqual(ignored.status_code, 302)
                 self.assertEqual(
                     InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).count(),
-                    3,
+                    2,
                 )
 
 

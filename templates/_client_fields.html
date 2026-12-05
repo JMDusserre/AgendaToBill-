@@ -1,0 +1,18 @@
+{% macro client_fields(prefix) %}
+<div class="form-group">
+    <label for="{{ prefix }}-eleve">Nom de l’élève (agenda)</label>
+    <input type="text" id="{{ prefix }}-eleve" name="eleve" maxlength="200" required>
+</div>
+<div class="form-group">
+    <label for="{{ prefix }}-tarif">Tarif horaire (€)</label>
+    <input type="number" id="{{ prefix }}-tarif" name="tarif" min="0" step="0.5" required>
+</div>
+<div class="form-group">
+    <label for="{{ prefix }}-parent">Contact facturation (Parent)</label>
+    <input type="text" id="{{ prefix }}-parent" name="parent" maxlength="200">
+</div>
+<div class="form-group">
+    <label for="{{ prefix }}-adresse">Adresse postale</label>
+    <input type="text" id="{{ prefix }}-adresse" name="adresse" maxlength="500">
+</div>
+{% endmacro %}

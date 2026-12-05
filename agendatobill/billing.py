@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from dateutil.rrule import rrulestr
 
 PARIS = ZoneInfo("Europe/Paris")
+CALENDAR_CHANGED = "La source de l’agenda a changé. Sélectionne à nouveau les cours."
+ASSIGNED_CLIENT_MISSING = "La fiche client associée a été supprimée. Choisis une autre fiche."
 
 
 SELECTION_KEYWORDS = ("cours", "rdv", "coaching", "consultation")
@@ -147,12 +149,31 @@ def match_student(raw_name, students):
     if len(matches) == 1:
         return matches[0], None
     if len(matches) > 1:
-        return None, f"Plusieurs fiches pour « {folded} ». Garde une seule fiche avant de facturer."
-    return None, f"Élève inconnu : {folded}. Ajoute-le dans Clients (aucun tarif par défaut)."
+        return None, f"Plusieurs fiches correspondent à « {folded} »."
+    return None, f"Élève inconnu : {folded}."
+
+
+def match_invoice_client(raw_name, students, assignment):
+    """Use a saved choice when present and report one whose client no longer exists."""
+    if assignment is None:
+        return match_student(raw_name, students)
+    if assignment.student_name in students:
+        return assignment.student_name, None
+    return None, ASSIGNED_CLIENT_MISSING
 
 
 def display_name(student_key):
     return student_key.strip().title()
+
+
+def suggested_client_name(title):
+    """Suggest an editable name from a person-like part of the course title."""
+    for part in re.split(r"\s*[–—:]\s*|\s+-\s+", title):
+        name = re.sub(r"^(?:cours|rdv|coaching|consultation)\b\s*", "", part.strip(), flags=re.IGNORECASE)
+        name = re.sub(r"^(?:de\s+)?guitare\b\s*", "", name, flags=re.IGNORECASE)
+        if re.fullmatch(r"[^\W\d_]+(?:[ '’.-][^\W\d_]+)*", name):
+            return name
+    return ""
 
 
 def name_token(name):

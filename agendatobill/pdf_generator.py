@@ -6,25 +6,31 @@ import zlib
 from datetime import datetime, timezone
 
 from fpdf import FPDF
-from sqlalchemy import func, text
+from sqlalchemy import func, text, update
 
 from agendatobill.billing import (
+    ASSIGNED_CLIENT_MISSING,
+    CALENDAR_CHANGED,
     PARIS,
     display_name,
     duration_hours,
     event_key,
     invoice_basename,
-    match_student,
+    match_invoice_client,
     paris_date,
     parse_event_line,
 )
 from agendatobill.models import (
     RAW_EVENTS_KEY,
+    EventClientAssignment,
+    InvoiceCounter,
     InvoiceDocument,
     InvoicedEvent,
+    Student,
     cache_text,
     db,
     invoiced_keys,
+    lock_calendar_revision,
     students_map,
 )
 
@@ -35,8 +41,12 @@ FRENCH_MONTHS = [
 ]
 _AMOUNT_IN_PDF = re.compile(r"Montant total .{0,30}?([0-9]+\.[0-9]{2}) EUR")
 _COURSE_STAMP = re.compile(r"(\d{2})-(\d{2})-(\d{4})(?:_(\d{4}))?")
-_NUMBER_SUFFIX = re.compile(r"_n\d+(?=\.pdf$)", re.IGNORECASE)
-_INVOICE_LABEL = re.compile("Facture n° \\d+".encode("latin-1"))
+_NUMBER_SUFFIX = re.compile(r"_n([0-9]+)(?:_[0-9]+)?\.pdf\Z", re.IGNORECASE)
+_INVOICE_LABEL = re.compile(r"\(Facture n° ([0-9]+)\)\s+Tj\b")
+
+
+class InvoiceNumberingError(Exception):
+    """An archived invoice needs verification before the counter can be initialized."""
 
 
 def pdf_plain_text(content):
@@ -69,50 +79,6 @@ def course_moment(filename, created_at=None):
     return created_at.astimezone(PARIS)
 
 
-def filename_with_number(filename, number):
-    if _NUMBER_SUFFIX.search(filename or ""):
-        return _NUMBER_SUFFIX.sub(f"_n{number}", filename, count=1)
-    stem, ext = os.path.splitext(filename)
-    return f"{stem}_n{number}{ext}"
-
-
-def replace_invoice_label(content, number):
-    """Replace the printed invoice label when the replacement has the same width in bytes."""
-    label = f"Facture n° {number}".encode("latin-1")
-    raw = bytes(content or b"")
-
-    def rewrite(data):
-        match = _INVOICE_LABEL.search(data)
-        if not match or len(label) != len(match.group(0)):
-            return data
-        return data[:match.start()] + label + data[match.end():]
-
-    changed = False
-
-    def replace_stream(match):
-        nonlocal changed
-        data = match.group(1)
-        prefix = match.group(0)[:match.start(1) - match.start()]
-        suffix = match.group(0)[match.end(1) - match.start():]
-        try:
-            plain = zlib.decompress(data)
-        except zlib.error:
-            plain = data
-            updated = rewrite(plain)
-            if updated != plain:
-                changed = True
-                return prefix + updated + suffix
-            return match.group(0)
-        updated = rewrite(plain)
-        if updated == plain:
-            return match.group(0)
-        changed = True
-        return prefix + zlib.compress(updated) + suffix
-
-    new_raw = re.sub(rb"stream\r?\n(.*?)\r?\nendstream", replace_stream, raw, flags=re.S)
-    return new_raw if changed else raw
-
-
 def amount_in_pdf_bytes(content):
     match = _AMOUNT_IN_PDF.search(pdf_plain_text(content))
     if not match:
@@ -133,11 +99,56 @@ def starting_invoice_number():
     return number if number > 0 else 1
 
 
+def archived_invoice_max():
+    """Read the highest verified invoice number without changing any archive."""
+    archives = (
+        db.session.query(InvoiceDocument.filename, InvoiceDocument.invoice_number, InvoiceDocument.content)
+        .filter(func.lower(InvoiceDocument.filename).endswith(".pdf"))
+        .order_by(InvoiceDocument.filename)
+        .yield_per(50)
+    )
+    highest = 0
+    for filename, number, content in archives:
+        suffix = _NUMBER_SUFFIX.search(filename)
+        printed = {label.lstrip("0") for label in _INVOICE_LABEL.findall(pdf_plain_text(content))}
+        if (
+            not isinstance(number, int)
+            or number < 1
+            or suffix is None
+            or suffix.group(1).lstrip("0") != str(number)
+            or printed != {str(number)}
+        ):
+            raise InvoiceNumberingError(
+                f"Numérotation bloquée : vérifie l’archive « {filename} ». "
+                "Le numéro est manquant ou incohérent entre la base, le nom du fichier et le PDF."
+            )
+        highest = max(highest, number)
+    return highest
+
+
+def ensure_invoice_counter():
+    """Initialize the counter in the caller's transaction before issuing or deleting."""
+    # The insert lets one transaction inspect and seed the archive at a time.
+    inserted = db.session.execute(text(
+        "INSERT INTO invoice_counter (id, last_number) VALUES (1, 0) "
+        "ON CONFLICT (id) DO NOTHING RETURNING id"
+    )).scalar_one_or_none()
+    if inserted is not None:
+        last_number = archived_invoice_max() or (starting_invoice_number() - 1)
+        db.session.execute(
+            update(InvoiceCounter).where(InvoiceCounter.id == 1).values(last_number=last_number)
+        )
+
+
 def next_invoice_number():
-    current = db.session.query(func.max(InvoiceDocument.invoice_number)).scalar()
-    if current is None:
-        return starting_invoice_number()
-    return int(current) + 1
+    """Reserve a number in the transaction that will persist the invoice."""
+    ensure_invoice_counter()
+    return db.session.execute(
+        update(InvoiceCounter)
+        .where(InvoiceCounter.id == 1)
+        .values(last_number=InvoiceCounter.last_number + 1)
+        .returning(InvoiceCounter.last_number)
+    ).scalar_one()
 
 
 def unique_invoice_filename(basename):
@@ -269,56 +280,8 @@ def refresh_urssaf_recap():
     store_recap("".join(lines))
 
 
-def assign_invoice_numbers():
-    """Align archive numbers with lesson dates, including existing numbers."""
-    rows = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
-    rows.sort(key=lambda row: (
-        course_moment(row.filename, row.created_at) or datetime.min.replace(tzinfo=timezone.utc),
-        row.filename,
-    ))
-    start = starting_invoice_number()
-    plan = []
-    already_ok = True
-    for index, row in enumerate(rows):
-        number = start + index
-        new_name = filename_with_number(row.filename, number)
-        if row.invoice_number != number or row.filename != new_name:
-            already_ok = False
-        plan.append({
-            "old": row.filename,
-            "new": new_name,
-            "number": number,
-            "content": replace_invoice_label(bytes(row.content or b""), number),
-        })
-    if already_ok or not plan:
-        return
-    # Free the existing filenames and numbers before assigning their replacements.
-    for index, item in enumerate(plan):
-        db.session.execute(
-            text("UPDATE invoice_document SET invoice_number = NULL, filename = :tmp WHERE filename = :old"),
-            {"tmp": f"__tmp_{index}.pdf", "old": item["old"]},
-        )
-    db.session.flush()
-    for index, item in enumerate(plan):
-        db.session.execute(
-            text(
-                "UPDATE invoice_document SET filename = :name, invoice_number = :number, content = :content "
-                "WHERE filename = :tmp"
-            ),
-            {
-                "name": item["new"],
-                "number": item["number"],
-                "content": item["content"],
-                "tmp": f"__tmp_{index}.pdf",
-            },
-        )
-    db.session.commit()
-    db.session.expire_all()
-
-
-def process_events(selected_keys):
+def process_events(selected_keys, *, calendar_revision=None):
     """Generate invoices for the selected, known and previously unbilled lessons."""
-    student_db = students_map()
     result = {"created": 0, "skipped": 0, "warnings": [], "files": []}
     selected = {key for key in (selected_keys or []) if key}
 
@@ -344,35 +307,40 @@ def process_events(selected_keys):
                 result["skipped"] += 1
                 continue
 
-            student_key, error = match_student(raw_name, student_db)
-            if error:
-                result["warnings"].append(error)
-                continue
-
-            student_data = student_db.get(student_key, {})
-            if "tarif" not in student_data:
-                result["warnings"].append(f"Tarif manquant pour {student_key}.")
-                continue
-
             duration = duration_hours(start, end)
             if duration <= 0:
                 result["warnings"].append(f"Durée invalide pour {raw_name}.")
                 continue
 
-            rate = float(student_data["tarif"])
-            parent = student_data.get("parent", "")
-            adresse = student_data.get("adresse", "")
-            montant = duration * rate
-            student_label = display_name(student_key)
-            formatted_date = paris_date(start)
+            if calendar_revision is not None and not lock_calendar_revision(calendar_revision):
+                db.session.rollback()
+                result["warnings"].append(CALENDAR_CHANGED)
+                break
+
+            assignment = db.session.get(EventClientAssignment, key, populate_existing=True)
+            student_key, error = match_invoice_client(raw_name, students_map(), assignment)
+            if error:
+                db.session.rollback()
+                result["warnings"].append(error)
+                continue
+
+            student = db.session.get(Student, student_key, with_for_update=True, populate_existing=True)
+            if student is None:
+                db.session.rollback()
+                result["warnings"].append(ASSIGNED_CLIENT_MISSING)
+                continue
+            if student.tarif is None:
+                db.session.rollback()
+                result["warnings"].append(f"Tarif manquant pour {student_key}.")
+                continue
 
             filename = generate_pdf_invoice(
-                student_label,
-                formatted_date,
+                display_name(student.nom),
+                paris_date(start),
                 duration,
-                montant,
-                parent,
-                adresse,
+                duration * student.tarif,
+                student.parent or "",
+                student.adresse or "",
                 start,
                 end,
                 key,
@@ -384,6 +352,10 @@ def process_events(selected_keys):
 
             result["created"] += 1
             result["files"].append(filename)
+        except InvoiceNumberingError as exc:
+            db.session.rollback()
+            result["warnings"].append(str(exc))
+            break
         except Exception as exc:
             db.session.rollback()
             result["warnings"].append(f"Ligne {line_number} ignorée : {exc}")

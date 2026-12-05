@@ -23,4 +23,4 @@ def data_file(name):
 
 
 def env_file():
-    return ROOT / ".env"
+    return ROOT / (os.environ.get("AGENDA_ENV_FILE") or ".env")

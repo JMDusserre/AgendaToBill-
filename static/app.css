@@ -128,7 +128,7 @@ label {
     color: #3a3a3c;
 }
 
-input[type="text"], input[type="number"], input[type="email"] {
+input[type="text"], input[type="number"], input[type="email"], input[type="search"] {
     width: 100%;
     padding: 12px;
     border: 1px solid #c7c7cc;
@@ -184,7 +184,7 @@ input[type="text"], input[type="number"], input[type="email"] {
     display: flex;
     flex-direction: column;
     align-items: center;
-    width: 33%;
+    width: 25%;
 }
 
 .logout-btn {
@@ -338,6 +338,57 @@ summary:focus {
     font-weight: 500;
 }
 
+.associate-client {
+    margin-top: 6px;
+}
+
+.invoice-course:target {
+    background: #eef7ff;
+}
+
+.invoice-course {
+    scroll-margin-top: 16px;
+}
+
+.association-dialog {
+    box-sizing: border-box;
+    width: min(440px, calc(100% - 32px));
+    padding: 20px;
+    border: 1px solid #c7c7cc;
+    border-radius: 12px;
+    color: #1c1c1e;
+}
+
+.association-dialog::backdrop {
+    background: rgb(0 0 0 / 35%);
+}
+
+.association-dialog h3 {
+    margin-top: 0;
+}
+
+.association-dialog select {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #c7c7cc;
+    border-radius: 8px;
+    font: inherit;
+}
+
+.association-dialog button:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.association-dialog details {
+    margin-bottom: 12px;
+}
+
+.association-dialog details form {
+    padding-top: 8px;
+}
+
 .day-empty {
     background: transparent;
     box-shadow: none;
@@ -373,4 +424,43 @@ summary:focus {
 .c-avenir {
     background: #cce5ff;
     color: #004085;
+}
+
+.calendar-settings {
+    max-width: 860px;
+    margin: 0 auto;
+}
+
+.calendar-providers {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 16px;
+    align-items: start;
+}
+
+.calendar-providers h3 {
+    margin-top: 0;
+}
+
+.calendar-providers input[type="password"],
+.calendar-providers select {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #c7c7cc;
+    border-radius: 8px;
+    background: white;
+    font: inherit;
+    color: inherit;
+}
+
+.calendar-providers button:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+.calendar-help {
+    display: block;
+    margin-top: 8px;
+    font-size: 13px;
 }

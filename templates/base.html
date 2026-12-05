@@ -34,6 +34,9 @@
         <a href="/clients" class="nav-item {% if page == 'clients' %}active{% endif %}">
             <span class="nav-icon">👥</span><span>Clients</span>
         </a>
+        <a href="{{ url_for('calendar_settings.index') }}" class="nav-item {% if page == 'settings' %}active{% endif %}">
+            <span class="nav-icon">⚙️</span><span>Réglages</span>
+        </a>
     </div>
 </body>
 </html>

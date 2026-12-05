@@ -1,6 +1,6 @@
 # AgendaToBill
 
-AgendaToBill is a single-user Flask app for billing guitar lessons. It imports events from iCloud Calendar, lets the user review and select completed lessons, then generates and archives one PDF invoice per selected lesson. The interface and PDFs are in French.
+AgendaToBill is a single-user Flask app for billing guitar lessons. It imports events from Apple iCloud or Google Calendar, lets the user review and select completed lessons, then generates and archives one PDF invoice per selected lesson. The interface and PDFs are in French.
 
 ## Run locally
 
@@ -17,34 +17,102 @@ For a new local setup, create a `.env` file in the repository root with these en
 ```dotenv
 APP_USERNAME=Local Admin
 APP_PASSWORD=replace-this-with-your-password
+SECRET_KEY=replace-this-with-a-random-persistent-secret
 ```
 
 ```sh
 python app.py
 ```
 
-Open [http://localhost:5001](http://localhost:5001) and sign in with the values from `.env`. A fresh local database starts empty unless the application finds legacy files to import. To import calendar events, set `ICLOUD_EMAIL` and `ICLOUD_PASSWORD` using your iCloud email and an Apple app-specific password. Opening **Agenda** or **Factures** triggers a sync.
+Open [http://localhost:5001](http://localhost:5001) and sign in with the values from `.env`. On first sign-in, choose a provider on **Connecter mon agenda**. The same screen is available under **Réglages**. A fresh local database starts empty unless the application finds legacy files to import. Opening **Agenda** or **Factures** triggers a sync.
+
+### Sign in with Google
+
+The login screen also offers **Se connecter avec Google**. This option opens the existing single-user profile for one configured Google address. The local name and password continue to work. Google sign-in asks for identity and email, and calendar access is granted separately in **Réglages**.
+
+1. In Google Auth Platform, open the **Web application** OAuth client and add `http://localhost:5001/login/google/callback` to **Authorized redirect URIs**. Keep the calendar callback if you use Google Agenda. Add the Google account to **Test users** when the OAuth app is in Testing. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect)
+2. In your profile’s `.env`, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_SIGN_IN_EMAIL` to the Gmail or Google Workspace address allowed to sign in. The local redirect URI above is the default. Set `GOOGLE_SIGN_IN_REDIRECT_URI` only if you registered a different callback.
+3. Restart the app and open [http://localhost:5001/login](http://localhost:5001/login). Click **Se connecter avec Google** and choose the authorized account. Use the same host as the callback so the browser can return with the sign-in session.
+
+## Connect a calendar
+
+- **Apple iCloud.** Enter your Apple Account email and an [Apple app-specific password](https://support.apple.com/fr-fr/102654). Existing installations with both `ICLOUD_EMAIL` and `ICLOUD_PASSWORD` continue to use iCloud until a connection is selected in Settings.
+- **Google Agenda.** Authorize read-only access in Google and choose the calendar to sync. The app requests access to list calendars and read events. It syncs the selected calendar only.
+- **Switching providers.** The app retains one connection for Apple and one for Google. In **Réglages**, use **Activer Apple iCloud** or **Activer Google Agenda** to reuse a saved connection. One source is active at a time. After a successful read, the app replaces both calendar caches and invalidates older billing selections. Students, archived invoices, invoice numbers and billed-event history stay in the same database. Use a separate instance and database for a different person.
+
+Credentials entered in Settings and Google tokens are encrypted in the server database. Keep `SECRET_KEY` private and persistent. You can set a separate persistent `CALENDAR_ENCRYPTION_SECRET` to decouple calendar encryption from Flask sessions. If the encryption secret changes, reconnect the calendar. The local server omits query strings from access logs. For any custom access log on a hosted instance, use a format that also omits query strings.
+
+### First Google Calendar test on a Mac
+
+1. In Google Calendar, create **AgendaToBill – Test** and add a timed event that has already ended, such as **Cours Camille Martin**.
+2. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project and enable the **Google Calendar API**. In **Google Auth Platform**, complete **Branding**, choose **External** and keep the app in **Testing** under **Audience**, then add your Google account to **Test users**. Under **Data Access**, add the two scopes below. [Google Calendar setup](https://developers.google.com/workspace/calendar/api/quickstart/python)
+
+   ```text
+   https://www.googleapis.com/auth/calendar.calendarlist.readonly
+   https://www.googleapis.com/auth/calendar.events.readonly
+   ```
+
+3. In **Google Auth Platform → Clients**, create a **Web application** OAuth client. Add exactly `http://localhost:5001/settings/calendar/google/callback` under **Authorized redirect URIs**. Copy the client ID and secret. [Google web server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+4. From the AgendaToBill repository on your Mac, prepare an isolated local copy. Its SQLite database and `.env` live under the Git-ignored `data/` directory.
+
+   ```sh
+   .venv/bin/python -m pip install -r requirements.txt
+   mkdir -p data
+   test_dir=$(mktemp -d "$PWD/data/calendar-test.XXXXXX")
+   cp -R app.py agendatobill templates static "$test_dir/"
+   cd "$test_dir"
+   touch .env
+   chmod 600 .env
+   ../../.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))'
+   nano .env
+   ```
+
+5. In that copy’s `.env`, enter the OAuth values, paste the random secret generated in the previous step, and choose a local sign-in password.
+
+   ```dotenv
+   APP_USERNAME=Local Admin
+   APP_PASSWORD=your-local-password
+   SECRET_KEY=your-generated-secret
+   GOOGLE_CLIENT_ID=your-oauth-client-id
+   GOOGLE_CLIENT_SECRET=your-oauth-client-secret
+   GOOGLE_REDIRECT_URI=http://localhost:5001/settings/calendar/google/callback
+   ```
+
+6. Launch `env -i PATH="$PATH" ../../.venv/bin/python app.py` from the isolated copy. Open **http://localhost:5001**, sign in, click **Connecter Google Agenda**, approve read access and select **AgendaToBill – Test**. The event appears in **Agenda**. To test billing, create the **Camille Martin** record and set a rate under **Clients**, then select the event under **Factures**.
+
+Google refresh tokens for an external app in Testing expire after seven days with these scopes. Reconnect from **Réglages** when needed. [Google OAuth token expiration](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+### Run the isolated local test profile
+
+When a test profile has been prepared, its sign-in details and calendar settings are in `data/agenda-test/.env`. Add the Google OAuth client ID and secret there to connect a real test calendar. Connect Apple iCloud and Google Agenda once from **Réglages**, then switch between saved connections using the activation buttons.
+
+```sh
+env -i PATH="$PATH" AGENDA_ENV_FILE=data/agenda-test/.env .venv/bin/python app.py
+```
+
+Run this command from the repository root and open **http://localhost:5001**. The test profile uses `data/agenda-test/test.sqlite3` and its own session secret.
 
 ## Find the code you want to change
 
-- [app.py](app.py) owns the Flask routes, sign-in and CSRF checks. Start here to trace what happens when you click a button or submit a form.
+- [app.py](app.py) owns the Flask routes, sign-in and CSRF checks. [google_sign_in.py](agendatobill/google_sign_in.py) validates Google identities and links the authorized address to the local profile.
 - [templates/](templates/) holds the Jinja HTML. Edit `invoices.html` for the Factures page, `agenda.html` for the calendar, `clients.html` for student records and `login.html` for sign-in. The shared menu is in `base.html`. Page styles and scripts are in [static/](static/).
-- [calendar_sync.py](agendatobill/calendar_sync.py) reads CalDAV events and stores the calendar view plus the completed lessons that can be reviewed for billing.
+- [calendar_settings.py](agendatobill/calendar_settings.py) handles the connection forms and Google OAuth callback. [calendar_sources.py](agendatobill/calendar_sources.py) stores the active source and updates the calendar and billing caches. The provider readers are [calendar_sync.py](agendatobill/calendar_sync.py) for iCloud and [google_calendar.py](agendatobill/google_calendar.py) for Google.
 - [billing.py](agendatobill/billing.py) handles student matching, Paris time, recurring events and invoice filenames. A title such as `Cours Camille Martin` matches a student record named `Camille Martin`. Unknown or ambiguous names require a matching record before invoicing.
 - [pdf_generator.py](agendatobill/pdf_generator.py) generates PDF invoices, assigns numbers and updates the monthly summary. Edit `generate_pdf_invoice()` to change the PDF wording or issuer details.
 - [models.py](agendatobill/models.py) defines how students, invoices, billed lessons and the calendar cache are stored. [database.py](agendatobill/database.py) chooses the database, prepares its schema and imports legacy files at startup.
 
-To trace invoice generation, follow the `/generate` route in `app.py` to `process_events()` in `pdf_generator.py`. Each invoice and its billed-event marker are committed together.
+To trace invoice generation, follow the `/generate` route in `app.py` to `process_events()` in `pdf_generator.py`. Each invoice and its billed-event marker are committed together. On **Factures**, use **Associer ou créer un client** when a course title has no unique match. Choose an existing record or create one with the same fields as **Clients**. Both actions return to the course for review. The choice is saved for that occurrence, and invoicing uses the selected record’s current rate.
 
 Use English for developer documentation, comments and docstrings. Keep customer-facing text in French.
 
 ## Configuration and data
 
 - **Sign-in and sessions.** `APP_USERNAME` and `APP_PASSWORD` protect the app. Set a persistent, private `SECRET_KEY` for an installation that needs sessions to survive restarts. The app generates a key for the current process when the setting is empty.
-- **Calendar.** `ICLOUD_EMAIL` and `ICLOUD_PASSWORD` enable iCloud sync. By default the sync looks back 120 days and ahead 62 days. Set `SYNC_START_DATE` to a Paris calendar date in `YYYY-MM-DD` format to replace the look-back boundary.
-- **Database.** `AGENDA_DATABASE_URL` takes precedence over `DATABASE_URL`. If both are blank, the app uses SQLite at `data/local.db`. The app loads `.env` from the repository root and its values override matching environment variables.
-- **Legacy files.** `AGENDA_DATA_DIR` and `AGENDA_INVOICE_DIR` default to `data/` and `factures/`. At startup, the app can import historical client records, calendar snapshots and PDFs from these directories. New invoices and sync results are stored in the database.
-- **Invoice numbering.** `STARTING_INVOICE_NUMBER` defaults to `1`. Startup checks invoice numbers against lesson dates and can rewrite existing numbers. The monthly summary groups invoices by lesson date and does not track receipt of payment.
+- **Calendar window.** By default the sync looks back 120 days and ahead 62 days. Set `SYNC_START_DATE` to a Paris calendar date in `YYYY-MM-DD` format to replace the look-back boundary.
+- **Database.** `AGENDA_DATABASE_URL` takes precedence over `DATABASE_URL`. If both are blank, the app uses SQLite at `data/local.db`. The app loads `.env` from the repository root unless `AGENDA_ENV_FILE` points to another file. Values from the selected file override matching environment variables.
+- **Legacy files.** `AGENDA_DATA_DIR` and `AGENDA_INVOICE_DIR` default to `data/` and `factures/`. At startup, the app can import historical client records, calendar snapshots and PDFs from these directories. Archive files are imported only while the archive is empty and the counter has never been initialized. New invoices and sync results are stored in the database.
+- **Invoice numbering.** The app assigns a number at issuance and preserves archived PDF bytes, filenames and numbers at startup. The database counter starts after the highest verified archived invoice number, or at `STARTING_INVOICE_NUMBER` when the archive is empty. The setting defaults to `1`. Deleting an invoice leaves its number reserved. If the archive cannot be verified when the counter is first needed, the app identifies the invoice and blocks issuance and PDF deletion until review. Archive corrections are handled separately.
+- **Monthly summary.** The summary groups invoices by lesson date and does not track receipt of payment.
 
 Git ignores `.env`, the default data directory and legacy invoice files. On Render, set the private values in the service environment. [render.yaml](render.yaml) specifies Gunicorn's `app:app` entry point and the `DATABASE_URL` setting for a persistent PostgreSQL database such as Supabase.
 
@@ -55,3 +123,10 @@ python -m unittest discover -s tests -v
 ```
 
 The tests cover student matching, dates, recurrence, PDF generation and Flask pages. They use sample data and an isolated SQLite database. For a live connection check, run `python scripts/test_caldav.py` after configuring iCloud. This diagnostic connects to the configured account and prints calendar names and matching events to the terminal.
+
+
+# Jean-Michel Dusserre · SQLite local
+env -i PATH="$PATH" AGENDA_ENV_FILE=data/agenda-test/.env .venv/bin/python app.py
+
+# Simon Granger · Supabase
+env -i PATH="$PATH" AGENDA_ENV_FILE=.env .venv/bin/python app.py

@@ -41,6 +41,24 @@ button {
     cursor: pointer;
 }
 
+.google-sign-in {
+    border: 1px solid #c7c7cc;
+    background: white;
+    color: #1c1c1e;
+}
+
+.google-sign-in:disabled {
+    color: #666;
+    background: #f2f2f7;
+    cursor: default;
+}
+
+.sign-in-help {
+    margin: 8px 0 0;
+    color: #555;
+    font-size: 13px;
+}
+
 .warning {
     background: #fff3cd;
     color: #856404;

@@ -18,6 +18,13 @@
             <input type="password" name="password" placeholder="Mot de passe" autocomplete="current-password">
             <button type="submit">Entrer</button>
         </form>
+        <form method="POST" action="{{ url_for('google_login_start') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="google-sign-in" {% if not google_sign_in_ready %}disabled aria-describedby="google-sign-in-help"{% endif %}>Se connecter avec Google</button>
+            {% if not google_sign_in_ready %}
+                <p id="google-sign-in-help" class="sign-in-help">Configure le client OAuth et l’adresse Google autorisée dans le fichier <code>.env</code>.</p>
+            {% endif %}
+        </form>
     </div>
 </body>
 </html>

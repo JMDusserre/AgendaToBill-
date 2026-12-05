@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_client_fields.html" import client_fields %}
 
 {% block scripts %}
 <script defer src="{{ url_for('static', filename='clients.js') }}"></script>
@@ -12,22 +13,7 @@
     <form action="/clients/save" method="POST">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" id="form-original" name="original" value="">
-        <div class="form-group">
-            <label>Nom de l'élève (agenda)</label>
-            <input type="text" id="form-eleve" name="eleve" required>
-        </div>
-        <div class="form-group">
-            <label>Tarif horaire (€)</label>
-            <input type="number" id="form-tarif" name="tarif" step="0.5" required>
-        </div>
-        <div class="form-group">
-            <label>Contact facturation (Parent)</label>
-            <input type="text" id="form-parent" name="parent">
-        </div>
-        <div class="form-group">
-            <label>Adresse postale</label>
-            <input type="text" id="form-adresse" name="adresse">
-        </div>
+        {{ client_fields("form") }}
         <button type="submit" class="btn" style="padding: 12px; font-size: 15px;">Enregistrer la fiche</button>
         <button type="button" class="btn-edit" onclick="resetClientForm()">Nouvelle fiche</button>
     </form>
