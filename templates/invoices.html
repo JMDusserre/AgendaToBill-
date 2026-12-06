@@ -21,15 +21,25 @@
                 <tr><th></th><th>Événement</th><th>Date</th><th>Durée</th><th>€</th></tr>
                 {% for row in preview_data %}
                 <tr id="{{ row.anchor }}" class="invoice-course" tabindex="-1">
-                    <td><input class="pick" type="checkbox" name="event_ids" value="{{ row.event_key }}"
-                        aria-label="Facturer {{ row.event_title }}" {% if row.pre_selected %}checked{% endif %}
-                        {% if not row.billable %}disabled{% endif %}></td>
+                    <td>
+                        {% if not row.review_required %}
+                            <input class="pick" type="checkbox" name="event_ids" value="{{ row.event_key }}"
+                                aria-label="Facturer {{ row.event_title }}" {% if row.pre_selected %}checked{% endif %}
+                                {% if not row.billable %}disabled{% endif %}>
+                        {% endif %}
+                    </td>
                     <td>
                         {{ row.nom }}
                         {% if row.associated_client and row.billable %}
                             <span class="row-note">{{ row.event_title }} · {{ row.rate | replace('.', ',') }} €/h</span>
                         {% endif %}
                         {% if row.note %}<span class="row-note">{{ row.note }}</span>{% endif %}
+                        {% if row.review_required %}
+                            <span class="row-note">{{ row.review_note }}</span>
+                            {% if row.historical_candidates %}
+                                <a href="#review-{{ row.anchor }}">Vérifier les factures</a>
+                            {% endif %}
+                        {% endif %}
                         {% if row.can_associate %}
                             <button type="button" class="btn-edit associate-client"
                                 aria-haspopup="dialog" aria-controls="client-association-dialog"
@@ -48,12 +58,59 @@
             </table>
             <div class="total">En attente : {{ total }} €</div>
         </div>
-        <button type="submit" class="btn">Valider la sélection et Générer les factures</button>
+        {% if preview_data | rejectattr('review_required') | list %}
+            <button type="submit" class="btn">Valider la sélection et Générer les factures</button>
+        {% endif %}
     </form>
 {% else %}
     <div class="card" style="text-align: center; color: #8e8e93; font-size: 14px;">
         Aucun événement n'est en attente de validation.
     </div>
+{% endif %}
+
+{% for row in preview_data if row.historical_candidates %}
+    <section class="card" id="review-{{ row.anchor }}">
+        <h3>Vérifier les factures de {{ row.nom }}</h3>
+        <p>{{ row.event_title }} · {{ row.lesson_time }} · {{ row.duree }} h</p>
+        <form action="{{ url_for('review_invoice') }}" method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="calendar_revision" value="{{ calendar_revision }}">
+            <input type="hidden" name="event_key" value="{{ row.event_key }}">
+            <ul>
+                {% for invoice in row.historical_candidates %}
+                    <li>
+                        <input type="hidden" name="candidate_invoice" value="{{ invoice.filename }}">
+                        <a href="{{ url_for('view_file', filename=invoice.filename) }}" target="_blank" rel="noopener">
+                            {{ invoice.filename }}
+                        </a>
+                        {% if invoice.linkable %}
+                            <button type="submit" class="btn-edit" name="link_invoice" value="{{ invoice.filename }}">
+                                Lier cette facture au cours
+                            </button>
+                        {% else %}
+                            <span class="row-note">Facture déjà liée à un autre cours</span>
+                        {% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+            <button type="submit" class="btn-edit" name="different" value="1">Confirmer qu’il s’agit d’un autre cours</button>
+        </form>
+    </section>
+{% endfor %}
+
+{% if already_issued %}
+    <details class="card">
+        <summary>Cours déjà facturés ({{ already_issued | length }})</summary>
+        <ul>
+            {% for title, lesson_time, invoice in already_issued %}
+                <li>{{ title }} · {{ lesson_time }} ·
+                    <a href="{{ url_for('view_file', filename=invoice.filename) }}">
+                        {% if invoice.invoice_number %}Facture n° {{ invoice.invoice_number }}{% else %}{{ invoice.filename }}{% endif %}
+                    </a>
+                </li>
+            {% endfor %}
+        </ul>
+    </details>
 {% endif %}
 
 {% if show_client_picker %}

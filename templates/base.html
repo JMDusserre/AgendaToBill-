@@ -11,7 +11,13 @@
 
     {% with messages = get_flashed_messages(with_categories=true) %}
         {% for category, message in messages %}
-            <div class="{{ 'success' if category == 'success' else 'warning' }}">{{ message }}</div>
+            {% if category == 'existing_invoice' %}
+                <div class="warning">Cours déjà facturé.
+                    <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture existante</a>
+                </div>
+            {% else %}
+                <div class="{{ 'success' if category == 'success' else 'warning' }}">{{ message }}</div>
+            {% endif %}
         {% endfor %}
     {% endwith %}
     {% for note in notices or [] %}

@@ -62,6 +62,19 @@ class InvoiceDocument(db.Model):
     event_key = db.Column(db.String(500), nullable=True)
 
 
+class InvoiceReview(db.Model):
+    """Record a user's decision about an archived PDF and one stable occurrence."""
+
+    __tablename__ = "invoice_review"
+
+    event_key = db.Column(db.String(500), primary_key=True)
+    filename = db.Column(
+        db.String(255), db.ForeignKey("invoice_document.filename", ondelete="CASCADE"),
+        primary_key=True, index=True,
+    )
+    linked = db.Column(db.Boolean, nullable=False)
+
+
 class InvoiceCounter(db.Model):
     """Keep the last issued number even when an invoice is deleted."""
 
@@ -156,6 +169,9 @@ def invoiced_keys():
         set(db.session.scalars(select(InvoicedEvent.event_key)))
         | set(db.session.scalars(select(InvoiceDocument.event_key).where(InvoiceDocument.event_key.is_not(None))))
         | set(db.session.scalars(select(LegacyInvoiceMatch.event_key).where(LegacyInvoiceMatch.confirmed)))
+        | set(db.session.scalars(
+            select(InvoiceReview.event_key).join(InvoiceDocument).where(InvoiceReview.linked)
+        ))
     )
 
 

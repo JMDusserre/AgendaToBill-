@@ -20,12 +20,14 @@ from agendatobill.billing import (
     paris_date,
     parse_billing_event,
 )
+from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
 from agendatobill.models import (
     RAW_EVENTS_KEY,
     EventClientAssignment,
     InvoiceCounter,
     InvoiceDocument,
     InvoicedEvent,
+    LegacyInvoiceMatch,
     Student,
     cache_text,
     db,
@@ -326,7 +328,9 @@ def process_events(selected_keys, *, calendar_revision=None):
                 db.session.rollback()
                 result["warnings"].append(CALENDAR_CHANGED)
                 break
-            if db.session.get(InvoicedEvent, key) is not None:
+            history = InvoiceHistory()
+            match = db.session.get(LegacyInvoiceMatch, key, populate_existing=True)
+            if key in history.links or (match and match.confirmed) or db.session.get(InvoicedEvent, key) is not None:
                 db.session.rollback()
                 result["skipped"] += 1
                 continue
@@ -342,6 +346,11 @@ def process_events(selected_keys, *, calendar_revision=None):
             if student is None:
                 db.session.rollback()
                 result["warnings"].append(ASSIGNED_CLIENT_MISSING)
+                continue
+            missing_archive = history.missing_archive(key)
+            if missing_archive or history.candidates(event, student.nom, student.parent):
+                db.session.rollback()
+                result["warnings"].append(MISSING_ARCHIVE if missing_archive else REVIEW_REQUIRED)
                 continue
             if student.tarif is None:
                 db.session.rollback()

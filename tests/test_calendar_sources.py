@@ -22,6 +22,7 @@ from agendatobill.models import (
     CalendarOAuthFlow,
     InvoiceCounter,
     InvoiceDocument,
+    InvoiceReview,
     InvoicedEvent,
     LegacyInvoiceMatch,
     SavedCalendar,
@@ -307,15 +308,153 @@ class CalendarSourceTests(unittest.TestCase):
             self.assertEqual({row.event_key for row in InvoicedEvent.query.all()}, {first, second})
             self.assertEqual(InvoiceDocument.query.filter(InvoiceDocument.invoice_number.is_not(None)).count(), 2)
 
-    def archive_legacy_invoice(self):
+    def archive_legacy_invoice(self, *, without_event_key=False):
         legacy = event_key(self.start, self.end, self.apple_title)
         with self.app.app_context():
             filename = pdf_generator.generate_pdf_invoice(
-                "Camille Martin", "01/12/2026", 1, 40, start=self.start, end=self.end, event_key=legacy,
+                "Camille Martin", "01/12/2026", 1, 40, start=self.start, end=self.end,
+                event_key=None if without_event_key else legacy,
             )
-            db.session.add(InvoicedEvent(event_key=legacy))
+            if not without_event_key:
+                db.session.add(InvoicedEvent(event_key=legacy))
             db.session.commit()
             return legacy, filename, bytes(db.session.get(InvoiceDocument, filename).content)
+
+    def issued_pdfs(self):
+        with self.app.app_context():
+            return {
+                row.filename: (row.invoice_number, bytes(row.content))
+                for row in InvoiceDocument.query.filter(InvoiceDocument.invoice_number.is_not(None))
+            }
+
+    def move_apple_lesson(self, hours):
+        moved = self.start + timedelta(hours=4)
+        self.apple_calendar.search.return_value[0] = apple_resource(
+            apple_event("apple-lesson", moved, moved + timedelta(hours=hours)),
+        )
+
+    def check_linked_move(self, hours, *, legacy):
+        self.connect_apple()
+        form = self.client.get("/").get_data(as_text=True)
+        self.assertIn(f'name="event_ids" value="{self.apple_key}"', form)
+        old_revision = self.revision()
+        if legacy:
+            self.archive_legacy_invoice()
+            self.client.get("/")
+            with self.app.app_context():
+                self.assertTrue(db.session.get(LegacyInvoiceMatch, self.apple_key).confirmed)
+        else:
+            self.post("/generate", event_ids=self.apple_key, calendar_revision=old_revision)
+        original = self.issued_pdfs()
+        self.assertEqual(len(original), 1)
+        self.move_apple_lesson(hours)
+
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=old_revision)
+        page = self.client.get(rejected.location).get_data(as_text=True)
+        self.assertIn("sélection est périmée", page)
+        self.assertIn("Ouvrir la facture existante", page)
+        self.assertIn("Facture n° 1", page)
+        self.assertNotIn('name="event_ids"', page)
+        self.assertEqual(self.issued_pdfs(), original)
+        self.assertNotEqual(self.revision(), old_revision)
+
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.assertIn("Ouvrir la facture existante", self.client.get(rejected.location).get_data(as_text=True))
+        filename = next(iter(original))
+        self.assertEqual(self.client.get("/view/" + filename).data, original[filename][1])
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_move_and_change_duration_keeps_the_existing_invoice(self):
+        self.check_linked_move(2, legacy=False)
+
+    def test_move_only_keeps_the_existing_invoice(self):
+        self.check_linked_move(1, legacy=False)
+
+    def test_move_and_change_duration_keeps_a_linked_legacy_invoice(self):
+        self.check_linked_move(2, legacy=True)
+
+    def test_move_only_keeps_a_linked_legacy_invoice(self):
+        self.check_linked_move(1, legacy=True)
+
+    def check_unlinked_move(self, hours, *, without_event_key):
+        self.connect_apple()
+        form = self.client.get("/").get_data(as_text=True)
+        self.assertIn(f'name="event_ids" value="{self.apple_key}"', form)
+        old_revision = self.revision()
+        legacy, filename, original_pdf = self.archive_legacy_invoice(without_event_key=without_event_key)
+        self.move_apple_lesson(hours)
+
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=old_revision)
+        page = self.client.get(rejected.location).get_data(as_text=True)
+        self.assertIn("sélection est périmée", page)
+        self.assertIn("Lier cette facture au cours", page)
+        self.assertNotIn('name="event_ids"', page)
+        self.assertEqual(self.issued_pdfs(), {filename: (1, original_pdf)})
+
+        revision = self.revision()
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        self.assertIn("rapprochement ambigu", self.client.get(rejected.location).get_data(as_text=True))
+        self.assertEqual(self.issued_pdfs(), {filename: (1, original_pdf)})
+        rejected_review = self.post(
+            "/invoices/review", event_key=self.apple_key, calendar_revision=old_revision,
+            candidate_invoice=filename, link_invoice=filename,
+        )
+        self.assertIn("sélection est périmée", self.client.get(rejected_review.location).get_data(as_text=True))
+        with self.app.app_context():
+            self.assertEqual(InvoiceReview.query.count(), 0)
+
+        linked = self.post(
+            "/invoices/review", event_key=self.apple_key, calendar_revision=revision,
+            candidate_invoice=filename, link_invoice=filename,
+        )
+        self.assertIn("Ouvrir la facture existante", self.client.get(linked.location).get_data(as_text=True))
+        self.client.get("/")
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        with self.app.app_context():
+            self.assertTrue(db.session.get(InvoiceReview, (self.apple_key, filename)).linked)
+            invoice = db.session.get(InvoiceDocument, filename)
+            self.assertEqual(invoice.event_key, None if without_event_key else legacy)
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+        self.assertEqual(self.issued_pdfs(), {filename: (1, original_pdf)})
+
+    def test_unlinked_legacy_invoice_requires_review_after_move_and_duration_change(self):
+        self.check_unlinked_move(2, without_event_key=False)
+
+    def test_keyless_legacy_invoice_requires_review_after_move_only(self):
+        self.check_unlinked_move(1, without_event_key=True)
+
+    def test_two_distinct_lessons_for_same_student_can_be_billed_after_review(self):
+        _, filename, original_pdf = self.archive_legacy_invoice()
+        starts = [self.start + timedelta(hours=5), self.start + timedelta(days=1)]
+        keys = [stable_event_key("icloud", APPLE_CALENDAR, f"separate-{i}") for i in range(len(starts))]
+        self.apple_calendar.search.return_value = [
+            apple_resource(apple_event(f"separate-{i}", start, start + timedelta(hours=1)))
+            for i, start in enumerate(starts)
+        ]
+        self.connect_apple()
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertEqual(page.count("Confirmer qu’il s’agit d’un autre cours"), 2)
+        revision = self.revision()
+        self.post("/generate", event_ids=keys, calendar_revision=revision)
+        self.assertEqual(self.issued_pdfs(), {filename: (1, original_pdf)})
+
+        self.post("/invoices/review", event_key=keys[0], calendar_revision=revision, different="1")
+        with self.app.app_context():
+            self.assertEqual(InvoiceReview.query.count(), 0)
+        for key in keys:
+            confirmed = self.post(
+                "/invoices/review", event_key=key, calendar_revision=revision, candidate_invoice=filename, different="1",
+            )
+            self.assertIn("Cours distinct confirmé", self.client.get(confirmed.location.split("#")[0]).get_data(as_text=True))
+
+        self.post("/generate", event_ids=keys, calendar_revision=revision)
+        self.post("/generate", event_ids=keys, calendar_revision=revision)
+        with self.app.app_context():
+            issued = InvoiceDocument.query.filter(InvoiceDocument.event_key.in_(keys)).all()
+            self.assertEqual({row.invoice_number for row in issued}, {2, 3})
+            self.assertEqual({row.event_key for row in issued}, set(keys))
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 3)
+        self.assertEqual(self.issued_pdfs()[filename], (1, original_pdf))
 
     def test_exact_legacy_match_survives_restart_and_a_move_preserving_the_pdf(self):
         legacy, filename, pdf = self.archive_legacy_invoice()
@@ -345,7 +484,7 @@ class CalendarSourceTests(unittest.TestCase):
             self.assertIsNotNone(db.session.get(InvoicedEvent, legacy))
 
     def test_ambiguous_historical_match_is_reported_and_stays_blocked_after_a_move(self):
-        self.archive_legacy_invoice()
+        _, filename, original_pdf = self.archive_legacy_invoice()
         self.apple_calendar.search.return_value.append(apple_resource(
             apple_event("other-lesson", self.start, self.end),
         ))
@@ -362,6 +501,25 @@ class CalendarSourceTests(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(InvoiceDocument.query.count(), 1)
             self.assertEqual([row.confirmed for row in LegacyInvoiceMatch.query.all()], [False, False])
+
+        linked = self.post(
+            "/invoices/review", event_key=self.apple_key, calendar_revision=self.revision(),
+            candidate_invoice=filename, link_invoice=filename,
+        )
+        self.assertIn("Ouvrir la facture existante", self.client.get(linked.location).get_data(as_text=True))
+        other = stable_event_key("icloud", APPLE_CALENDAR, "other-lesson")
+        self.apple_calendar.search.return_value.append(apple_resource(
+            apple_event("other-lesson", self.start, self.end),
+        ))
+        self.assertIn("Facture déjà liée à un autre cours", self.client.get("/").get_data(as_text=True))
+        duplicate_link = self.post(
+            "/invoices/review", event_key=other, calendar_revision=self.revision(),
+            candidate_invoice=filename, link_invoice=filename,
+        )
+        self.assertIn("Cette facture ne peut plus être liée", self.client.get(duplicate_link.location).get_data(as_text=True))
+        self.assertEqual(self.issued_pdfs(), {filename: (1, original_pdf)})
+        with self.app.app_context():
+            self.assertEqual(InvoiceReview.query.count(), 1)
 
     def test_recap_failure_leaves_the_emission_successful_and_can_be_retried(self):
         self.connect_apple()

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from cryptography.fernet import Fernet, InvalidToken
 from flask import current_app
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from agendatobill import google_calendar
@@ -29,6 +29,8 @@ from agendatobill.models import (
     RAW_EVENTS_KEY,
     CalendarConnection,
     EventClientAssignment,
+    InvoiceDocument,
+    InvoiceReview,
     LegacyInvoiceMatch,
     SavedCalendar,
     cache_text,
@@ -132,7 +134,24 @@ def _link_legacy_history(occurrences):
     }
     matches = {row.event_key: row for row in LegacyInvoiceMatch.query.all()}
     linked_keys = {row.legacy_key for row in matches.values()}
-    blocked = {key for key, row in matches.items() if not row.confirmed}
+    archive_names = defaultdict(set)
+    archive_keys = dict(db.session.execute(
+        select(InvoiceDocument.filename, InvoiceDocument.event_key).where(
+            InvoiceDocument.event_key.is_not(None), func.lower(InvoiceDocument.filename).endswith(".pdf"),
+        )
+    ).tuples().all())
+    for filename, legacy in archive_keys.items():
+        if legacy in legacy_billed:
+            archive_names[legacy].add(filename)
+    dismissed = defaultdict(set)
+    manual = set()
+    for review in InvoiceReview.query.all():
+        legacy = archive_keys.get(review.filename)
+        if review.linked:
+            linked_keys.add(legacy)
+            manual.add(review.event_key)
+        else:
+            dismissed[review.event_key].add(review.filename)
     candidates = defaultdict(set)
     for event in occurrences:
         legacy = event_key(event.start, event.end, event.title)
@@ -142,45 +161,44 @@ def _link_legacy_history(occurrences):
     for legacy, keys in candidates.items():
         if legacy in legacy_billed:
             # Remember conflicts so a later move or deletion cannot silently resolve them.
-            confirmed = len(keys) == 1 and legacy not in linked_keys and not keys.intersection(billed)
-            for key in keys - matches.keys():
+            confirmed = (
+                len(keys) == 1 and len(archive_names[legacy]) <= 1
+                and legacy not in linked_keys and not keys.intersection(billed)
+            )
+            for key in keys - matches.keys() - manual:
+                if archive_names[legacy] and archive_names[legacy] <= dismissed[key]:
+                    continue
                 db.session.add(LegacyInvoiceMatch(event_key=key, legacy_key=legacy, confirmed=confirmed))
-                (billed if confirmed else blocked).add(key)
+                if confirmed:
+                    billed.add(key)
         if len(keys) == 1 and legacy in legacy_assignments:
             key = next(iter(keys))
             if db.session.get(EventClientAssignment, key) is None:
                 legacy_assignments[legacy].event_key = key
-    return billed, blocked
+    return billed
 
 
 def _write_snapshot(occurrences, now):
-    billed, blocked = _link_legacy_history(occurrences)
+    billed = _link_legacy_history(occurrences)
     raw_lines = []
     agenda_events = []
     completed = []
-    ambiguous = 0
     for event in occurrences:
         status = event_status(event.start, event.end, now)
         if status == "terminé":
             line = event.cache_line()
             completed.append(line)
-            if event.key in blocked:
-                ambiguous += 1
-            elif event.key not in billed:
+            if event.key not in billed:
                 raw_lines.append(line)
-        agenda_events.append({"iso_start": event.start.isoformat(), "summary": event.title, "status": status})
+        agenda_events.append({
+            "iso_start": event.start.isoformat(), "summary": event.title, "status": status, "event_key": event.key,
+        })
     write_sync(raw_lines, agenda_events)
     # Issuing a PDF changes the billing queue, but not the agenda the form was based on.
     signature = hashlib.sha256("\n".join(completed).encode()).hexdigest()
     changed = signature != cache_text(BILLING_SNAPSHOT_KEY)
     write_cache(BILLING_SNAPSHOT_KEY, signature)
-    notices = []
-    if ambiguous:
-        notices.append(
-            f"{ambiguous} cours bloqué(s) : rapprochement ambigu avec une facture historique. "
-            "Vérifie les archives avant toute régularisation."
-        )
-    return changed, notices
+    return changed
 
 
 def activate_calendar(provider, credentials, revision):
@@ -201,9 +219,9 @@ def activate_calendar(provider, credentials, revision):
         saved = SavedCalendar(provider=provider)
         db.session.add(saved)
     saved.credentials = encrypt_credentials(credentials)
-    _, notices = _write_snapshot(occurrences, now)
+    _write_snapshot(occurrences, now)
     db.session.commit()
-    return notices
+    return []
 
 
 def sync_active_calendar():
@@ -228,12 +246,12 @@ def sync_active_calendar():
             return CalendarSyncResult([CALENDAR_CHANGED])
         if saved is not None and credentials != original:
             saved.credentials = encrypt_credentials(credentials)
-        changed, notices = _write_snapshot(occurrences, now)
+        changed = _write_snapshot(occurrences, now)
         if changed:
             revision = uuid4().hex
             current_connection().revision = revision
         db.session.commit()
-        return CalendarSyncResult(notices, revision)
+        return CalendarSyncResult([], revision)
     except (CalendarError, GoogleRequestError) as exc:
         return _invalidate_billing_snapshot(revision, str(exc))
     except SQLAlchemyError:

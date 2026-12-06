@@ -5,7 +5,7 @@ import math
 import os
 import secrets
 import zipfile
-from datetime import timezone
+from datetime import datetime, timezone
 from hashlib import sha256
 from urllib.parse import urlparse
 
@@ -52,11 +52,13 @@ from agendatobill.calendar_sources import (
 from agendatobill.calendar_sync import CalendarError
 from agendatobill.database import database_uri, initialize_database
 from agendatobill.google_oauth import GoogleRequestError
+from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
 from agendatobill.models import (
     BILLING_SNAPSHOT_KEY,
     RAW_EVENTS_KEY,
     EventClientAssignment,
     InvoiceDocument,
+    InvoiceReview,
     InvoicedEvent,
     LegacyInvoiceMatch,
     Student,
@@ -175,7 +177,7 @@ def unique_notes(notes):
     return ordered
 
 
-def get_preview_data(student_db):
+def get_preview_data(student_db, history=None):
     """Build selectable rows from the cached events using the current student rates."""
     assignments = {row.event_key: row for row in EventClientAssignment.query.all()}
     invoiced = invoiced_keys()
@@ -185,6 +187,8 @@ def get_preview_data(student_db):
     raw_events = cache_text(RAW_EVENTS_KEY)
     if raw_events is None:
         return [], "0.00", ["Aucun événement synchronisé."]
+    if history is None:
+        history = InvoiceHistory()
     lines = raw_events.strip().split("\n")
 
     for line in lines:
@@ -204,9 +208,13 @@ def get_preview_data(student_db):
             continue
         assignment = assignments.get(key)
         student_key, note = match_invoice_client(raw_name, student_db, assignment)
-        rate = student_db[student_key]["tarif"] if student_key is not None else None
-        billable = rate is not None
-        if student_key is not None and not billable:
+        client = student_db.get(student_key, {})
+        rate = client.get("tarif")
+        candidates = history.candidates(event, student_key, client.get("parent"))
+        missing_archive = history.missing_archive(key)
+        review_required = bool(candidates) or missing_archive
+        billable = rate is not None and not review_required
+        if student_key is not None and rate is None:
             note = f"Tarif manquant pour {student_key}."
         montant = duration * rate if billable else None
         if montant is not None:
@@ -217,10 +225,14 @@ def get_preview_data(student_db):
             "pre_selected": billable and (assignment is not None or pre_selected(raw_name, student_db)),
             "billable": billable,
             "can_associate": assignment is not None or student_key is None,
+            "review_required": review_required,
+            "historical_candidates": candidates,
+            "review_note": MISSING_ARCHIVE if missing_archive else REVIEW_REQUIRED,
             "associated_client": student_key if assignment is not None else None,
             "event_title": raw_name,
             "suggested_client_name": suggested_client_name(raw_name),
             "date": as_utc(start).astimezone(PARIS).strftime("%d/%m"),
+            "lesson_time": as_utc(start).astimezone(PARIS).strftime("%d/%m/%Y à %H:%M"),
             "nom": display_name(student_key) if student_key is not None else raw_name,
             "duree": f"{duration:.2f}",
             "rate": f"{rate:.2f}" if billable else None,
@@ -365,15 +377,23 @@ def index():
         sync = CalendarSyncResult([], current_connection().revision)
     connection = current_connection()
     student_db = {}
+    already_issued = []
     if sync.revision == connection.revision and active_provider(connection):
         student_db = students_map()
-        preview_data, total, warnings = get_preview_data(student_db)
+        history = InvoiceHistory()
+        preview_data, total, warnings = get_preview_data(student_db, history)
+        for event in load_agenda_events():
+            invoice = history.links.get(event.get("event_key"))
+            if invoice:
+                date = as_utc(datetime.fromisoformat(event["iso_start"])).astimezone(PARIS)
+                already_issued.append((event["summary"], date.strftime("%d/%m/%Y à %H:%M"), invoice))
     else:
         preview_data, total, warnings = [], "0.00", []
     return render_template(
         "invoices.html",
         page="factures",
         preview_data=preview_data,
+        already_issued=already_issued,
         total=total,
         archives=list_archives_with_info(search_query),
         search_query=search_query,
@@ -512,6 +532,7 @@ def delete_file():
                 db.session.execute(delete(LegacyInvoiceMatch).where(
                     LegacyInvoiceMatch.legacy_key == document.event_key,
                 ))
+            db.session.execute(delete(InvoiceReview).where(InvoiceReview.filename == document.filename))
             db.session.delete(document)
             db.session.commit()
             if was_invoice and not pdf_generator.try_refresh_urssaf_recap():
@@ -582,16 +603,75 @@ def associate_invoice_client():
     return redirect(destination)
 
 
+def flash_existing_invoice(keys):
+    if not keys:
+        return
+    history = InvoiceHistory()
+    invoice = next((history.links[key] for key in keys if key in history.links), None)
+    if invoice:
+        flash(invoice.filename, "existing_invoice")
+
+
+@app.post("/invoices/review")
+def review_invoice():
+    revision = request.form.get("calendar_revision")
+    key = request.form.get("event_key", "")
+    if revision != current_connection().revision or sync_active_calendar().revision != revision:
+        flash(CALENDAR_CHANGED, "warning")
+        flash_existing_invoice([key])
+        return redirect(url_for("index"))
+    if not lock_calendar_revision(revision):
+        db.session.rollback()
+        flash(CALENDAR_CHANGED, "warning")
+        flash_existing_invoice([key])
+        return redirect(url_for("index"))
+
+    history = InvoiceHistory()
+    rows, _, _ = get_preview_data(students_map(), history)
+    row = next((row for row in rows if row["event_key"] == key), None)
+    candidates = {invoice.filename: invoice for invoice in row["historical_candidates"]} if row else {}
+    if not candidates or set(request.form.getlist("candidate_invoice")) != candidates.keys():
+        db.session.rollback()
+        flash("Les factures à vérifier ont changé. Vérifie la liste actualisée.", "warning")
+        flash_existing_invoice([key])
+        return redirect(url_for("index"))
+
+    filename = request.form.get("link_invoice")
+    if filename:
+        candidate = candidates.get(filename)
+        if not candidate or not candidate.linkable:
+            db.session.rollback()
+            flash("Cette facture ne peut plus être liée à ce cours.", "warning")
+            return redirect(url_for("index"))
+        db.session.add(InvoiceReview(event_key=key, filename=filename, linked=True))
+    elif request.form.get("different") == "1":
+        db.session.add_all(InvoiceReview(event_key=key, filename=name, linked=False) for name in candidates)
+    else:
+        abort(400)
+    try:
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        flash("La vérification n’a pas pu être enregistrée. Recharge la page et réessaie.", "warning")
+        return redirect(url_for("index"))
+    if filename:
+        flash(filename, "existing_invoice")
+        return redirect(url_for("index"))
+    flash("Cours distinct confirmé. Vérifie le tarif avant de facturer.", "success")
+    return redirect(url_for("index", _anchor=row["anchor"]))
+
+
 @app.route("/generate", methods=["POST"])
 def generate():
     connection = current_connection()
     if not active_provider(connection):
         return redirect(url_for("calendar_settings.index"))
+    selected = request.form.getlist("event_ids")
     revision = request.form.get("calendar_revision")
     if revision != connection.revision:
         flash(CALENDAR_CHANGED, "warning")
+        flash_existing_invoice(selected)
         return redirect(url_for("index"))
-    selected = request.form.getlist("event_ids")
     if not selected:
         flash("Aucun événement sélectionné.", "warning")
         return redirect("/")
@@ -602,6 +682,7 @@ def generate():
             warnings = warnings + [CALENDAR_CHANGED]
         for warning in unique_notes(warnings):
             flash(warning, "warning")
+        flash_existing_invoice(selected)
         return redirect(url_for("index"))
     result = pdf_generator.process_events(selected, calendar_revision=revision)
     if result["created"]:
@@ -610,6 +691,7 @@ def generate():
         flash("Aucune nouvelle facture créée.", "warning")
     if result["skipped"]:
         flash(f"{result['skipped']} cours déjà facturé(s), ignoré(s).", "warning")
+        flash_existing_invoice(selected)
     if result["recap_failed"]:
         flash(pdf_generator.RECAP_FAILED, "warning")
     for warning in unique_notes(result["warnings"]):
