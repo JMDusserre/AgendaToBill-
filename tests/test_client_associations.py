@@ -3,11 +3,12 @@ import re
 import runpy
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agendatobill.billing import ASSIGNED_CLIENT_MISSING, event_key
+from agendatobill.billing import ASSIGNED_CLIENT_MISSING, CalendarOccurrence, stable_event_key
 from agendatobill.models import (
     CalendarConnection,
     EventClientAssignment,
@@ -47,15 +48,18 @@ class ClientAssociationTests(unittest.TestCase):
                 Student(nom="camille martin", tarif=30),
             ])
             db.session.commit()
-            self.revision = db.session.get(CalendarConnection, 1).revision
 
         start = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
-        self.events = [
+        lessons = [
             (start, start + timedelta(minutes=90), "Émilie – guitare"),
             (start + timedelta(hours=2), start + timedelta(hours=3), "Cours Camille Martin"),
             (start + timedelta(days=1), start + timedelta(days=1, hours=1), "Émilie – guitare"),
         ]
-        self.manual_key, self.automatic_key, self.other_occurrence = [event_key(*event) for event in self.events]
+        self.events = [
+            CalendarOccurrence(stable_event_key("icloud", "test-calendar", f"lesson-{i}"), *event)
+            for i, event in enumerate(lessons)
+        ]
+        self.manual_key, self.automatic_key, self.other_occurrence = [event.key for event in self.events]
         self.enterContext(mock.patch(
             "agendatobill.calendar_sources.fetch_icloud_events", return_value=(self.events, []),
         ))
@@ -63,6 +67,11 @@ class ClientAssociationTests(unittest.TestCase):
         self.client.get("/login")
         self.assertEqual(self.post("/login", username="Test Admin", password="fake-local-password").location, "/")
         self.client.get("/")
+
+    @property
+    def revision(self):
+        with self.app.app_context():
+            return db.session.get(CalendarConnection, 1).revision
 
     def post(self, url, **data):
         with self.client.session_transaction() as session:
@@ -147,9 +156,8 @@ class ClientAssociationTests(unittest.TestCase):
         with self.app.app_context():
             db.session.add(Student(nom="emilie martin", tarif=65))
             db.session.commit()
-        start, end, _ = self.events[0]
-        self.events[0] = (start, end, "Cours Émilie Martin")
-        ambiguous_key = event_key(*self.events[0])
+        self.events[0] = replace(self.events[0], title="Cours Émilie Martin")
+        ambiguous_key = self.manual_key
         self.assertIn("Plusieurs fiches", self.row(ambiguous_key))
         self.assertIn("Associer ou créer un client", self.row(ambiguous_key))
 

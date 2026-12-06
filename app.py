@@ -21,6 +21,7 @@ from flask import (
     session,
     url_for,
 )
+from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.serving import WSGIRequestHandler
 
@@ -32,24 +33,32 @@ from agendatobill.billing import (
     as_utc,
     display_name,
     duration_hours,
-    event_key,
     file_matches_person,
     fold_name,
     match_invoice_client,
-    parse_event_line,
+    parse_billing_event,
     pre_selected,
     suggested_client_name,
 )
 from agendatobill.calendar_settings import FLOW_SESSION_KEY, discard_google_flow, settings
-from agendatobill.calendar_sources import active_provider, current_connection, sync_active_calendar
+from agendatobill.calendar_sources import (
+    STALE_AGENDA,
+    UNAVAILABLE_SNAPSHOT,
+    CalendarSyncResult,
+    active_provider,
+    current_connection,
+    sync_active_calendar,
+)
 from agendatobill.calendar_sync import CalendarError
 from agendatobill.database import database_uri, initialize_database
 from agendatobill.google_oauth import GoogleRequestError
 from agendatobill.models import (
+    BILLING_SNAPSHOT_KEY,
     RAW_EVENTS_KEY,
     EventClientAssignment,
     InvoiceDocument,
     InvoicedEvent,
+    LegacyInvoiceMatch,
     Student,
     cache_text,
     db,
@@ -182,11 +191,11 @@ def get_preview_data(student_db):
         if not line.strip():
             continue
         try:
-            start, end, raw_name = parse_event_line(line)
+            event = parse_billing_event(line)
         except ValueError as exc:
             warnings.append(str(exc))
             continue
-        key = event_key(start, end, raw_name)
+        start, end, raw_name, key = event.start, event.end, event.title, event.key
         if key in invoiced:
             continue
         duration = duration_hours(start, end)
@@ -348,15 +357,19 @@ def logout():
 @app.route("/", methods=["GET"])
 def index():
     search_query = request.args.get("search", "").strip().lower()
-    notices = sync_active_calendar() if not search_query else []
+    if not search_query:
+        sync = sync_active_calendar()
+    elif cache_text(BILLING_SNAPSHOT_KEY) == UNAVAILABLE_SNAPSHOT:
+        sync = CalendarSyncResult([STALE_AGENDA])
+    else:
+        sync = CalendarSyncResult([], current_connection().revision)
     connection = current_connection()
     student_db = {}
-    if active_provider(connection):
+    if sync.revision == connection.revision and active_provider(connection):
         student_db = students_map()
         preview_data, total, warnings = get_preview_data(student_db)
     else:
         preview_data, total, warnings = [], "0.00", []
-    notices.extend(warnings)
     return render_template(
         "invoices.html",
         page="factures",
@@ -367,7 +380,7 @@ def index():
         calendar_revision=connection.revision,
         students=student_db,
         show_client_picker=any(row["can_associate"] for row in preview_data),
-        notices=unique_notes(notices),
+        notices=unique_notes(sync.notices + warnings),
     )
 
 
@@ -375,12 +388,12 @@ def index():
 def agenda():
     if not active_provider(current_connection()):
         return redirect(url_for("calendar_settings.index"))
-    notices = sync_active_calendar()
+    sync = sync_active_calendar()
     return render_template(
         "agenda.html",
         page="agenda",
         agenda_events=load_agenda_events(),
-        notices=notices,
+        notices=sync.notices,
     )
 
 
@@ -495,10 +508,14 @@ def delete_file():
             billed = db.session.get(InvoicedEvent, document.event_key) if document.event_key else None
             if billed is not None:
                 db.session.delete(billed)
+            if document.event_key:
+                db.session.execute(delete(LegacyInvoiceMatch).where(
+                    LegacyInvoiceMatch.legacy_key == document.event_key,
+                ))
             db.session.delete(document)
             db.session.commit()
-            if was_invoice:
-                pdf_generator.refresh_urssaf_recap()
+            if was_invoice and not pdf_generator.try_refresh_urssaf_recap():
+                flash(pdf_generator.RECAP_FAILED, "warning")
             flash("Fichier supprimé.", "success")
     return redirect_back("/")
 
@@ -578,6 +595,14 @@ def generate():
     if not selected:
         flash("Aucun événement sélectionné.", "warning")
         return redirect("/")
+    sync = sync_active_calendar()
+    if sync.revision != revision:
+        warnings = sync.notices
+        if sync.revision is not None or not warnings:
+            warnings = warnings + [CALENDAR_CHANGED]
+        for warning in unique_notes(warnings):
+            flash(warning, "warning")
+        return redirect(url_for("index"))
     result = pdf_generator.process_events(selected, calendar_revision=revision)
     if result["created"]:
         flash(f"{result['created']} facture(s) créée(s).", "success")
@@ -585,9 +610,20 @@ def generate():
         flash("Aucune nouvelle facture créée.", "warning")
     if result["skipped"]:
         flash(f"{result['skipped']} cours déjà facturé(s), ignoré(s).", "warning")
+    if result["recap_failed"]:
+        flash(pdf_generator.RECAP_FAILED, "warning")
     for warning in unique_notes(result["warnings"]):
         flash(warning, "warning")
     return redirect("/")
+
+
+@app.post("/refresh_recap")
+def refresh_recap():
+    if pdf_generator.try_refresh_urssaf_recap():
+        flash("Récapitulatif URSSAF recalculé.", "success")
+    else:
+        flash(pdf_generator.RECAP_FAILED, "warning")
+    return redirect(url_for("index"))
 
 
 @app.route("/download_zip", methods=["POST"])
@@ -626,7 +662,6 @@ def view_file(filename):
 
 
 def urssaf_totals():
-    pdf_generator.refresh_urssaf_recap()
     rows = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
     totals = {}
     for row in rows:
@@ -634,7 +669,8 @@ def urssaf_totals():
         if moment is None:
             continue
         label = month_label(moment)
-        totals[label] = totals.get(label, 0.0) + float(row.montant or 0)
+        amount = row.montant if row.montant is not None else pdf_generator.amount_in_pdf_bytes(row.content)
+        totals[label] = totals.get(label, 0.0) + (amount or 0)
     return totals
 
 

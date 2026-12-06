@@ -20,7 +20,6 @@ from agendatobill.billing import (
     paris_date,
     parse_event_line,
     pre_selected,
-    should_keep_previous_events,
     starts_before_day,
 )
 
@@ -113,11 +112,6 @@ class BillingTests(unittest.TestCase):
         )
         self.assertEqual(outside, [])
 
-    def test_empty_sync_keeps_existing_events(self):
-        self.assertTrue(should_keep_previous_events(0, "un cours\n"))
-        self.assertFalse(should_keep_previous_events(2, "un cours\n"))
-        self.assertFalse(should_keep_previous_events(0, ""))
-
     def test_sync_ignores_days_before_the_start_date(self):
         limit = datetime(2026, 11, 1).date()
         october = datetime.fromisoformat("2026-10-31T23:30:00+01:00")
@@ -162,6 +156,7 @@ class BillingTests(unittest.TestCase):
             }),
         ):
             import app as webapp
+            from agendatobill.calendar_sources import CalendarSyncResult
             from agendatobill.models import CalendarConnection, InvoiceDocument, InvoicedEvent, Student, db, save_sync
 
             self.assertEqual(
@@ -233,7 +228,8 @@ class BillingTests(unittest.TestCase):
                 pdfs = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
                 self.assertEqual(sorted(row.invoice_number for row in pdfs), [1, 3])
 
-                with mock.patch.object(webapp, "sync_active_calendar", return_value=[]):
+                revision = db.session.get(CalendarConnection, 1).revision
+                with mock.patch.object(webapp, "sync_active_calendar", return_value=CalendarSyncResult([], revision)):
                     invoices = client.get("/")
                     agenda = client.get("/agenda")
                 clients = client.get("/clients")
@@ -253,11 +249,10 @@ class BillingTests(unittest.TestCase):
                 for filename in ("app.css", "agenda.js", "clients.js", "login.css"):
                     with client.get(f"/static/{filename}") as asset:
                         self.assertEqual(asset.status_code, 200)
-                ignored = client.post("/generate", data={
-                    "csrf_token": "token-test",
-                    "calendar_revision": db.session.get(CalendarConnection, 1).revision,
-                    "event_ids": keys[2],
-                })
+                with mock.patch.object(webapp, "sync_active_calendar", return_value=CalendarSyncResult([], revision)):
+                    ignored = client.post("/generate", data={
+                        "csrf_token": "token-test", "calendar_revision": revision, "event_ids": keys[2],
+                    })
                 self.assertEqual(ignored.status_code, 302)
                 self.assertEqual(
                     InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).count(),

@@ -1,13 +1,14 @@
 """Google Calendar OAuth and read-only API calls."""
 
 import time
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from flask import current_app
 
 from agendatobill import google_oauth
-from agendatobill.billing import as_utc
+from agendatobill.billing import CalendarOccurrence, as_utc, stable_event_key
 from agendatobill.calendar_sync import CalendarError
 
 
@@ -70,6 +71,7 @@ def _items(path, credentials, params=None):
             grant_type="refresh_token", refresh_token=credentials["refresh_token"],
         ))
     params = dict(params or {})
+    page_tokens = set()
     while True:
         response = google_oauth.request_json(
             "GET", API_URL + path,
@@ -77,10 +79,16 @@ def _items(path, credentials, params=None):
             headers={"Authorization": f"Bearer {credentials['access_token']}"},
             params=params,
         )
-        yield from response.get("items", [])
+        items = response.get("items", [])
+        if not isinstance(items, list):
+            raise CalendarError("La liste reçue de Google Agenda est illisible.")
+        yield from items
         page_token = response.get("nextPageToken")
         if not page_token:
             return
+        if not isinstance(page_token, str) or page_token in page_tokens:
+            raise CalendarError("La lecture des pages Google Agenda est incomplète.")
+        page_tokens.add(page_token)
         params["pageToken"] = page_token
 
 
@@ -93,9 +101,17 @@ def list_calendars(credentials):
     return sorted(calendars, key=lambda calendar: calendar["name"].casefold())
 
 
+def _event_time(value):
+    timestamp = datetime.fromisoformat(value["dateTime"])
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=ZoneInfo(value["timeZone"]))
+    return as_utc(timestamp)
+
+
 def fetch_events(credentials, window_start, window_end):
     """Return timed, non-cancelled occurrences from the selected calendar."""
-    path = "/calendars/" + quote(credentials["calendar_id"], safe="") + "/events"
+    calendar_id = credentials["calendar_id"]
+    path = "/calendars/" + quote(calendar_id, safe="") + "/events"
     events = []
     skipped = 0
     for item in _items(path, credentials, {
@@ -106,16 +122,24 @@ def fetch_events(credentials, window_start, window_end):
         "orderBy": "startTime",
         "maxResults": 250,
     }):
-        title = item.get("summary", "").strip()
-        if item.get("status") == "cancelled" or not title:
-            continue
         try:
-            start = item.get("start", {}).get("dateTime")
-            end = item.get("end", {}).get("dateTime")
-            if start and end:
-                events.append((datetime.fromisoformat(start), datetime.fromisoformat(end), title))
-        except (ValueError, TypeError):
+            title = (item.get("summary") or "").strip()
+            if item.get("status") == "cancelled" or not title:
+                continue
+            start, end = item["start"], item["end"]
+            if start.get("date") and end.get("date"):
+                continue
+            start, end = _event_time(start), _event_time(end)
+            recurring_id = item.get("recurringEventId")
+            original_start = None
+            if recurring_id:
+                original = item["originalStartTime"]
+                original_start = (
+                    _event_time(original)
+                    if original.get("dateTime") else date.fromisoformat(original["date"])
+                )
+            key = stable_event_key("google", calendar_id, recurring_id or item["id"], original_start)
+            events.append(CalendarOccurrence(key, start, end, title))
+        except (AttributeError, KeyError, ValueError, TypeError):
             skipped += 1
-    if skipped and not events:
-        raise CalendarError("Les événements renvoyés par Google Agenda sont illisibles.")
-    return events, [f"{skipped} événement(s) illisible(s) ignoré(s)."] if skipped else []
+    return events, [f"{skipped} événement(s) Google Agenda illisible(s)."] if skipped else []

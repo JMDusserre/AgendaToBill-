@@ -11,8 +11,10 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from agendatobill import google_calendar, google_oauth
-from agendatobill.billing import event_key
+from icalendar import Calendar, Event
+
+from agendatobill import google_calendar, google_oauth, pdf_generator
+from agendatobill.billing import event_key, stable_event_key
 from agendatobill.calendar_sources import current_connection, decrypt_credentials, encrypt_credentials
 from agendatobill.models import (
     AGENDA_EVENTS_KEY,
@@ -21,11 +23,28 @@ from agendatobill.models import (
     InvoiceCounter,
     InvoiceDocument,
     InvoicedEvent,
+    LegacyInvoiceMatch,
     SavedCalendar,
     Student,
     cache_text,
     db,
 )
+
+APPLE_CALENDAR = "https://caldav.example.invalid/user/calendar"
+
+
+def apple_event(uid, start, end, title="Cours Camille Martin", **properties):
+    event = Event()
+    for name, value in {"UID": uid, "DTSTART": start, "DTEND": end, "SUMMARY": title, **properties}.items():
+        event.add(name, value)
+    return event
+
+
+def apple_resource(*events):
+    calendar = Calendar()
+    for event in events:
+        calendar.add_component(event)
+    return SimpleNamespace(icalendar_instance=calendar)
 
 
 class CalendarSourceTests(unittest.TestCase):
@@ -65,7 +84,8 @@ class CalendarSourceTests(unittest.TestCase):
         self.google_title = "Cours sur Google"
         self.start = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
         self.end = self.start + timedelta(hours=1)
-        self.apple_key = event_key(self.start, self.end, self.apple_title)
+        self.apple_key = stable_event_key("icloud", APPLE_CALENDAR, "apple-lesson")
+        self.google_items = None
         self.fail_google_events = False
         self.apple_password = "fake-apple-app-password"
         self.access_token = "fake-google-access-token"
@@ -75,15 +95,10 @@ class CalendarSourceTests(unittest.TestCase):
         ))
         self.caldav = self.enterContext(mock.patch("agendatobill.calendar_sync.caldav.DAVClient"))
         caldav_client = self.caldav.return_value.__enter__.return_value
-        calendar = mock.Mock()
-        calendar.search.return_value = [SimpleNamespace(vobject_instance=SimpleNamespace(
-            vevent=SimpleNamespace(
-                summary=SimpleNamespace(value=self.apple_title),
-                dtstart=SimpleNamespace(value=self.start),
-                dtend=SimpleNamespace(value=self.end),
-            ),
-        ))]
-        caldav_client.principal.return_value.calendars.return_value = [calendar]
+        self.calendars = caldav_client.principal.return_value.calendars
+        self.apple_calendar = mock.Mock(url=APPLE_CALENDAR)
+        self.apple_calendar.search.return_value = [apple_resource(apple_event("apple-lesson", self.start, self.end))]
+        self.calendars.return_value = [self.apple_calendar]
 
         self.client = self.app.test_client()
         self.login_redirect = self.login()
@@ -130,8 +145,8 @@ class CalendarSourceTests(unittest.TestCase):
                     return SimpleNamespace(status_code=401)
                 self.assertEqual(kwargs["params"]["singleEvents"], "true")
                 self.assertEqual(kwargs["params"]["showDeleted"], "false")
-                reply = {"items": [{
-                    "summary": self.google_title, "start": {"dateTime": self.start.isoformat()},
+                reply = {"items": self.google_items if self.google_items is not None else [{
+                    "id": "google-lesson", "summary": self.google_title, "start": {"dateTime": self.start.isoformat()},
                     "end": {"dateTime": self.end.isoformat()},
                 }, {
                     "summary": "Journée entière", "start": {"date": "2026-11-15"}, "end": {"date": "2026-11-16"},
@@ -180,6 +195,200 @@ class CalendarSourceTests(unittest.TestCase):
             pending = db.session.get(CalendarOAuthFlow, state)
             self.assertNotIn(self.refresh_token.encode(), pending.payload)
 
+    def assert_no_invoices(self):
+        with self.app.app_context():
+            self.assertEqual(InvoicedEvent.query.count(), 0)
+            self.assertEqual(InvoiceDocument.query.count(), 0)
+            self.assertIsNone(db.session.get(InvoiceCounter, 1))
+
+    def test_complete_empty_icloud_read_invalidates_a_form_opened_before_deletion(self):
+        self.connect_apple()
+        revision = self.revision()
+        self.assertIn(self.apple_key, self.client.get("/").get_data(as_text=True))
+        self.apple_calendar.search.return_value = []
+
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        self.assertEqual(rejected.status_code, 302)
+        self.assertNotEqual(self.revision(), revision)
+        self.assert_no_invoices()
+        with self.app.app_context():
+            self.assertEqual(cache_text(RAW_EVENTS_KEY), "")
+            self.assertEqual(cache_text(AGENDA_EVENTS_KEY), "[]")
+        self.assertNotIn(self.apple_title, self.client.get("/agenda").get_data(as_text=True))
+        self.assertNotIn('name="event_ids"', self.client.get("/").get_data(as_text=True))
+
+    def test_partial_or_failed_icloud_read_keeps_the_agenda_but_blocks_billing(self):
+        self.connect_apple()
+        revision = self.revision()
+        broken_calendar = mock.Mock(url=APPLE_CALENDAR + "-broken")
+        broken_calendar.search.side_effect = OSError("Unreachable")
+        self.calendars.return_value = [self.apple_calendar, broken_calendar]
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        self.assert_no_invoices()
+        self.assertNotEqual(self.revision(), revision)
+        page = self.client.get(rejected.location).get_data(as_text=True)
+        self.assertIn("Lecture partielle", page)
+        self.assertIn("La facturation est bloquée", page)
+        self.assertNotIn('name="event_ids"', page)
+
+        self.calendars.return_value = [broken_calendar]
+        agenda = self.client.get("/agenda").get_data(as_text=True)
+        self.assertIn("La facturation est bloquée", agenda)
+        self.assertIn(self.apple_title, agenda)
+        with self.app.app_context():
+            self.assertEqual(cache_text(RAW_EVENTS_KEY), "")
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.assert_no_invoices()
+
+        self.calendars.return_value = [self.apple_calendar]
+        self.assertIn(self.apple_key, self.client.get("/").get_data(as_text=True))
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        with self.app.app_context():
+            self.assertEqual(InvoicedEvent.query.count(), 1)
+
+    def test_recurring_icloud_lesson_keeps_its_identity_when_moved_and_renamed(self):
+        uid = "apple-series"
+        master = apple_event(uid, self.start, self.end, RRULE={"FREQ": ["DAILY"], "COUNT": [2]})
+        self.apple_calendar.search.return_value = [apple_resource(master)]
+        self.connect_apple()
+        first = stable_event_key("icloud", APPLE_CALENDAR, uid, self.start)
+        second = stable_event_key("icloud", APPLE_CALENDAR, uid, self.start + timedelta(days=1))
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn(first, page)
+        self.assertIn(second, page)
+        self.post("/generate", event_ids=first, calendar_revision=self.revision())
+
+        moved = apple_event(
+            uid, self.start + timedelta(hours=3), self.end + timedelta(hours=3),
+            "Camille Martin", **{"RECURRENCE-ID": self.start},
+        )
+        self.apple_calendar.search.return_value = [apple_resource(master, moved)]
+        page = self.client.get("/").get_data(as_text=True)
+        # The moved event is still on the agenda, but only the other occurrence is billable.
+        self.assertIn('"summary": "Camille Martin"', self.client.get("/agenda").get_data(as_text=True))
+        self.assertEqual(page.count('name="event_ids"'), 1)
+        self.assertNotIn(first, page)
+        self.assertIn(second, page)
+        self.post("/generate", event_ids=[first, second], calendar_revision=self.revision())
+        with self.app.app_context():
+            invoices = InvoiceDocument.query.filter(InvoiceDocument.invoice_number.is_not(None)).all()
+            self.assertEqual({row.event_key for row in invoices}, {first, second})
+            self.assertEqual(len(invoices), 2)
+
+    def test_google_original_start_identifies_a_moved_recurring_lesson(self):
+        def occurrence(start, original, instance_id, title=self.apple_title):
+            return {
+                "id": instance_id, "recurringEventId": "google-series",
+                "originalStartTime": {"dateTime": original.isoformat()}, "summary": title,
+                "start": {"dateTime": start.isoformat()},
+                "end": {"dateTime": (start + timedelta(hours=1)).isoformat()},
+            }
+
+        following_day = self.start + timedelta(days=1)
+        self.google_items = [
+            occurrence(self.start, self.start, "instance-1"),
+            occurrence(following_day, following_day, "instance-2"),
+        ]
+        self.authorize_google()
+        self.assertEqual(self.post("/settings/calendar/google/select", calendar_id="test/calendar").location, "/agenda")
+        first = stable_event_key("google", "test/calendar", "google-series", self.start)
+        second = stable_event_key("google", "test/calendar", "google-series", following_day)
+        self.post("/generate", event_ids=first, calendar_revision=self.revision())
+        self.google_items[0] = occurrence(
+            self.start + timedelta(hours=2), self.start, "instance-1", "Camille Martin",
+        )
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn('"summary": "Camille Martin"', self.client.get("/agenda").get_data(as_text=True))
+        self.assertEqual(page.count('name="event_ids"'), 1)
+        self.assertNotIn(first, page)
+        self.assertIn(second, page)
+        self.post("/generate", event_ids=[first, second], calendar_revision=self.revision())
+        with self.app.app_context():
+            self.assertEqual({row.event_key for row in InvoicedEvent.query.all()}, {first, second})
+            self.assertEqual(InvoiceDocument.query.filter(InvoiceDocument.invoice_number.is_not(None)).count(), 2)
+
+    def archive_legacy_invoice(self):
+        legacy = event_key(self.start, self.end, self.apple_title)
+        with self.app.app_context():
+            filename = pdf_generator.generate_pdf_invoice(
+                "Camille Martin", "01/12/2026", 1, 40, start=self.start, end=self.end, event_key=legacy,
+            )
+            db.session.add(InvoicedEvent(event_key=legacy))
+            db.session.commit()
+            return legacy, filename, bytes(db.session.get(InvoiceDocument, filename).content)
+
+    def test_exact_legacy_match_survives_restart_and_a_move_preserving_the_pdf(self):
+        legacy, filename, pdf = self.archive_legacy_invoice()
+        self.connect_apple()
+        with self.app.app_context():
+            match = db.session.get(LegacyInvoiceMatch, self.apple_key)
+            self.assertTrue(match.confirmed)
+            self.assertEqual(match.legacy_key, legacy)
+
+        # A new application instance reads the same archive and saved CalDAV connection.
+        restarted = runpy.run_path(str(Path(__file__).resolve().parents[1] / "app.py"))["app"]
+        self.client = restarted.test_client()
+        self.client.get("/login")
+        self.login()
+        self.apple_calendar.search.return_value = [
+            apple_resource(apple_event(
+                "apple-lesson", self.start + timedelta(hours=2), self.end + timedelta(hours=2), "Camille Martin",
+            )),
+        ]
+        self.assertNotIn('name="event_ids"', self.client.get("/").get_data(as_text=True))
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        with restarted.app_context():
+            self.addCleanup(db.engine.dispose)
+            invoice = InvoiceDocument.query.one()
+            self.assertEqual((invoice.event_key, invoice.filename, bytes(invoice.content), invoice.invoice_number),
+                             (legacy, filename, pdf, 1))
+            self.assertIsNotNone(db.session.get(InvoicedEvent, legacy))
+
+    def test_ambiguous_historical_match_is_reported_and_stays_blocked_after_a_move(self):
+        self.archive_legacy_invoice()
+        self.apple_calendar.search.return_value.append(apple_resource(
+            apple_event("other-lesson", self.start, self.end),
+        ))
+        self.connect_apple()
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("rapprochement ambigu", page)
+        self.assertNotIn('name="event_ids"', page)
+        self.apple_calendar.search.return_value = [apple_resource(
+            apple_event("apple-lesson", self.start + timedelta(hours=2), self.end + timedelta(hours=2)),
+        )]
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("rapprochement ambigu", page)
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        with self.app.app_context():
+            self.assertEqual(InvoiceDocument.query.count(), 1)
+            self.assertEqual([row.confirmed for row in LegacyInvoiceMatch.query.all()], [False, False])
+
+    def test_recap_failure_leaves_the_emission_successful_and_can_be_retried(self):
+        self.connect_apple()
+        revision = self.revision()
+        with mock.patch.object(pdf_generator, "store_recap", side_effect=RuntimeError("recap unavailable")):
+            with self.assertLogs(level="ERROR"):
+                issued = self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+            page = self.client.get(issued.location).get_data(as_text=True)
+        self.assertIn("1 facture(s) créée(s).", page)
+        self.assertIn("Le récapitulatif URSSAF n’a pas été actualisé", page)
+        self.assertIn("Recalculer le récapitulatif URSSAF", page)
+        with self.app.app_context():
+            invoice = InvoiceDocument.query.one()
+            original = (invoice.filename, bytes(invoice.content), invoice.invoice_number)
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+            self.assertIsNotNone(db.session.get(InvoicedEvent, self.apple_key))
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        rebuilt = self.post("/refresh_recap")
+        self.assertIn("Récapitulatif URSSAF recalculé", self.client.get(rebuilt.location).get_data(as_text=True))
+        with self.app.app_context():
+            invoice = InvoiceDocument.query.filter_by(event_key=self.apple_key).one()
+            self.assertEqual((invoice.filename, bytes(invoice.content), invoice.invoice_number), original)
+            self.assertEqual(InvoiceDocument.query.count(), 2)
+            recap = db.session.get(InvoiceDocument, pdf_generator.RECAP_FILENAME)
+            self.assertIn(b"40.00 EUR", recap.content)
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+
     def test_onboarding_and_legacy_icloud_login(self):
         self.assertEqual(self.login_redirect.location, "/settings/calendar/")
         choice = self.client.get(self.login_redirect.location)
@@ -226,7 +435,7 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertNotIn(self.apple_title, agenda)
         self.assertNotIn("Journée entière", agenda)
         self.assertNotIn("Annulé", agenda)
-        google_key = event_key(self.start, self.end, self.google_title)
+        google_key = stable_event_key("google", "test/calendar", "google-lesson")
         stale = self.post("/generate", event_ids=google_key, calendar_revision=apple_revision)
         page = self.client.get(stale.location).get_data(as_text=True)
         self.assertIn("La source de l’agenda a changé", page)
@@ -260,7 +469,7 @@ class CalendarSourceTests(unittest.TestCase):
         self.authorize_google()
         self.assertEqual(self.post("/settings/calendar/google/select", calendar_id="test/calendar").location, "/agenda")
         google_revision = self.revision()
-        google_key = event_key(self.start, self.end, self.google_title)
+        google_key = stable_event_key("google", "test/calendar", "google-lesson")
         with self.app.app_context():
             db.session.add(Student(nom="sur google", tarif=45))
             db.session.commit()

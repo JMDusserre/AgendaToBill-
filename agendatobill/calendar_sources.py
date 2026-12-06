@@ -3,6 +3,8 @@
 import base64
 import hashlib
 import json
+from collections import defaultdict
+from dataclasses import dataclass, replace
 import os
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -15,26 +17,37 @@ from sqlalchemy.exc import SQLAlchemyError
 from agendatobill import google_calendar
 from agendatobill.billing import (
     CALENDAR_CHANGED,
-    as_utc,
+    STABLE_KEY_PREFIX,
     event_key,
     event_status,
-    should_keep_previous_events,
     starts_before_day,
 )
 from agendatobill.calendar_sync import CalendarError, fetch_icloud_events, icloud_credentials, sync_window
 from agendatobill.google_oauth import GoogleRequestError
 from agendatobill.models import (
+    BILLING_SNAPSHOT_KEY,
     RAW_EVENTS_KEY,
     CalendarConnection,
+    EventClientAssignment,
+    LegacyInvoiceMatch,
     SavedCalendar,
     cache_text,
     db,
     invoiced_keys,
     lock_calendar_revision,
+    write_cache,
     write_sync,
 )
 
 PROVIDER_LABELS = {"icloud": "Apple iCloud", "google": "Google Agenda"}
+STALE_AGENDA = "L’agenda précédent reste consultable. La facturation est bloquée jusqu’à une synchronisation complète."
+UNAVAILABLE_SNAPSHOT = "unavailable"
+
+
+@dataclass(frozen=True)
+class CalendarSyncResult:
+    notices: list[str]
+    revision: str | None = None
 
 
 def current_connection():
@@ -94,38 +107,87 @@ def _read_events(provider, credentials, now):
         events, notices = fetch_icloud_events(credentials["email"], credentials["password"], window_start, window_end)
     else:
         events, notices = google_calendar.fetch_events(credentials, window_start, window_end)
+    if notices:
+        raise CalendarError("Lecture partielle de l’agenda. " + " ".join(notices))
     if (os.environ.get("SYNC_START_DATE") or "").strip():
-        events = [event for event in events if not starts_before_day(event[0], window_start.date())]
-    return events, notices
+        events = [event for event in events if not starts_before_day(event.start, window_start.date())]
+    occurrences = {}
+    for event in events:
+        title = " ".join(event.title.replace("|", " ").splitlines()).strip()
+        if not title or event.end <= event.start:
+            continue
+        event = replace(event, title=title)
+        if event.key in occurrences and occurrences[event.key] != event:
+            raise CalendarError("Lecture partielle de l’agenda. Deux événements ont le même identifiant.")
+        occurrences[event.key] = event
+    return sorted(occurrences.values(), key=lambda event: (event.start, event.end, event.key))
+
+
+def _link_legacy_history(occurrences):
+    billed = invoiced_keys()
+    legacy_billed = {key for key in billed if not key.startswith(STABLE_KEY_PREFIX)}
+    legacy_assignments = {
+        row.event_key: row for row in EventClientAssignment.query.all()
+        if not row.event_key.startswith(STABLE_KEY_PREFIX)
+    }
+    matches = {row.event_key: row for row in LegacyInvoiceMatch.query.all()}
+    linked_keys = {row.legacy_key for row in matches.values()}
+    blocked = {key for key, row in matches.items() if not row.confirmed}
+    candidates = defaultdict(set)
+    for event in occurrences:
+        legacy = event_key(event.start, event.end, event.title)
+        if legacy in legacy_billed or legacy in legacy_assignments:
+            candidates[legacy].add(event.key)
+
+    for legacy, keys in candidates.items():
+        if legacy in legacy_billed:
+            # Remember conflicts so a later move or deletion cannot silently resolve them.
+            confirmed = len(keys) == 1 and legacy not in linked_keys and not keys.intersection(billed)
+            for key in keys - matches.keys():
+                db.session.add(LegacyInvoiceMatch(event_key=key, legacy_key=legacy, confirmed=confirmed))
+                (billed if confirmed else blocked).add(key)
+        if len(keys) == 1 and legacy in legacy_assignments:
+            key = next(iter(keys))
+            if db.session.get(EventClientAssignment, key) is None:
+                legacy_assignments[legacy].event_key = key
+    return billed, blocked
 
 
 def _write_snapshot(occurrences, now):
-    billed = invoiced_keys()
+    billed, blocked = _link_legacy_history(occurrences)
     raw_lines = []
     agenda_events = []
-    seen = set()
-    for start, end, summary in occurrences:
-        # Keep the existing event keys so switching calendars preserves billing history.
-        summary = " ".join(summary.replace("|", " ").splitlines()).strip()
-        start, end = as_utc(start), as_utc(end)
-        if not summary or end <= start:
-            continue
-        key = event_key(start, end, summary)
-        if key in seen:
-            continue
-        seen.add(key)
-        status = event_status(start, end, now)
-        if status == "terminé" and key not in billed:
-            raw_lines.append(f"{start.isoformat()}|{end.isoformat()}|{summary}")
-        agenda_events.append({"iso_start": start.isoformat(), "summary": summary, "status": status})
+    completed = []
+    ambiguous = 0
+    for event in occurrences:
+        status = event_status(event.start, event.end, now)
+        if status == "terminé":
+            line = event.cache_line()
+            completed.append(line)
+            if event.key in blocked:
+                ambiguous += 1
+            elif event.key not in billed:
+                raw_lines.append(line)
+        agenda_events.append({"iso_start": event.start.isoformat(), "summary": event.title, "status": status})
     write_sync(raw_lines, agenda_events)
+    # Issuing a PDF changes the billing queue, but not the agenda the form was based on.
+    signature = hashlib.sha256("\n".join(completed).encode()).hexdigest()
+    changed = signature != cache_text(BILLING_SNAPSHOT_KEY)
+    write_cache(BILLING_SNAPSHOT_KEY, signature)
+    notices = []
+    if ambiguous:
+        notices.append(
+            f"{ambiguous} cours bloqué(s) : rapprochement ambigu avec une facture historique. "
+            "Vérifie les archives avant toute régularisation."
+        )
+    return changed, notices
 
 
 def activate_calendar(provider, credentials, revision):
     """Validate the candidate before atomically replacing the active calendar."""
     _cipher()
     now = datetime.now(timezone.utc)
-    occurrences, notices = _read_events(provider, credentials, now)
+    occurrences = _read_events(provider, credentials, now)
     updated = db.session.execute(
         update(CalendarConnection)
         .where(CalendarConnection.id == 1, CalendarConnection.revision == revision)
@@ -139,7 +201,7 @@ def activate_calendar(provider, credentials, revision):
         saved = SavedCalendar(provider=provider)
         db.session.add(saved)
     saved.credentials = encrypt_credentials(credentials)
-    _write_snapshot(occurrences, now)
+    _, notices = _write_snapshot(occurrences, now)
     db.session.commit()
     return notices
 
@@ -148,32 +210,46 @@ def sync_active_calendar():
     connection = current_connection()
     provider = active_provider(connection)
     if not provider:
-        return []
+        return CalendarSyncResult([])
     revision = connection.revision
     try:
         credentials = saved_credentials(provider)
         original = credentials.copy()
         now = datetime.now(timezone.utc)
-        occurrences, notices = _read_events(provider, credentials, now)
+        db.session.rollback()
+        occurrences = _read_events(provider, credentials, now)
         if not lock_calendar_revision(revision):
             db.session.rollback()
-            return []
+            return CalendarSyncResult([CALENDAR_CHANGED])
         saved = db.session.get(SavedCalendar, provider, populate_existing=True)
         if saved is not None and decrypt_credentials(saved.credentials) != original:
             # A concurrent sync already refreshed these tokens and saved its snapshot.
             db.session.rollback()
-            return []
+            return CalendarSyncResult([CALENDAR_CHANGED])
         if saved is not None and credentials != original:
             saved.credentials = encrypt_credentials(credentials)
-        if provider == "icloud" and should_keep_previous_events(len(occurrences), cache_text(RAW_EVENTS_KEY)):
-            db.session.rollback()
-            return ["La synchro n’a renvoyé aucun événement. Les événements déjà enregistrés ont été conservés."]
-        _write_snapshot(occurrences, now)
+        changed, notices = _write_snapshot(occurrences, now)
+        if changed:
+            revision = uuid4().hex
+            current_connection().revision = revision
         db.session.commit()
-        return notices
+        return CalendarSyncResult(notices, revision)
     except (CalendarError, GoogleRequestError) as exc:
-        db.session.rollback()
-        return [f"{exc} Les cours déjà enregistrés ont été conservés."]
+        return _invalidate_billing_snapshot(revision, str(exc))
+    except SQLAlchemyError:
+        return _invalidate_billing_snapshot(revision, "La synchronisation n’a pas pu être enregistrée.")
+
+
+def _invalidate_billing_snapshot(revision, notice):
+    db.session.rollback()
+    try:
+        if lock_calendar_revision(revision) and cache_text(BILLING_SNAPSHOT_KEY) != UNAVAILABLE_SNAPSHOT:
+            current_connection().revision = uuid4().hex
+            write_cache(RAW_EVENTS_KEY, "")
+            write_cache(BILLING_SNAPSHOT_KEY, UNAVAILABLE_SNAPSHOT)
+            db.session.commit()
+        else:
+            db.session.rollback()
     except SQLAlchemyError:
         db.session.rollback()
-        return ["La synchronisation n’a pas pu être enregistrée. Les cours déjà enregistrés ont été conservés."]
+    return CalendarSyncResult([notice, STALE_AGENDA])

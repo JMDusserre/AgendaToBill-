@@ -1,15 +1,30 @@
 """Rules for identifying calendar lessons and matching them to students."""
 
+import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrulestr
 
 PARIS = ZoneInfo("Europe/Paris")
-CALENDAR_CHANGED = "La source de l’agenda a changé. Sélectionne à nouveau les cours."
+CALENDAR_CHANGED = "La source de l’agenda a changé ou la sélection est périmée. Sélectionne à nouveau les cours."
 ASSIGNED_CLIENT_MISSING = "La fiche client associée a été supprimée. Choisis une autre fiche."
+STABLE_KEY_PREFIX = "v2:"
+
+
+@dataclass(frozen=True)
+class CalendarOccurrence:
+    key: str
+    start: datetime
+    end: datetime
+    title: str
+
+    def cache_line(self):
+        return json.dumps((self.key, self.start.isoformat(), self.end.isoformat(), self.title), ensure_ascii=False)
 
 
 SELECTION_KEYWORDS = ("cours", "rdv", "coaching", "consultation")
@@ -119,12 +134,19 @@ def expand_occurrences(start, end, rrule_text=None, exdates=None, window_start=N
     return occurrences
 
 
-def should_keep_previous_events(new_count, previous_raw):
-    return new_count == 0 and bool((previous_raw or "").strip())
+def stable_event_key(provider, calendar_id, event_id, recurrence_id=None):
+    """Scope a provider's occurrence identity to its calendar."""
+    if not calendar_id or not event_id:
+        raise ValueError("Missing calendar or event identifier.")
+    if isinstance(recurrence_id, datetime):
+        recurrence_id = as_utc(recurrence_id)
+    original_start = recurrence_id.isoformat() if recurrence_id is not None else None
+    identity = json.dumps((provider, calendar_id, event_id, original_start))
+    return STABLE_KEY_PREFIX + sha256(identity.encode()).hexdigest()
 
 
 def event_key(start, end, raw_name):
-    """Build the stored billing key from UTC timestamps and the normalized title."""
+    """Reconstruct the billing key used before provider identities were recorded."""
     return f"{as_utc(start).isoformat()}|{as_utc(end).isoformat()}|{fold_name(raw_name)}"
 
 
@@ -138,6 +160,15 @@ def parse_event_line(line):
     if not raw_name:
         raise ValueError(f"Nom manquant : {line}")
     return start, end, raw_name
+
+
+def parse_billing_event(line):
+    """Read the current queue format or a legacy cached event."""
+    if line.startswith("["):
+        key, start, end, title = json.loads(line)
+        return CalendarOccurrence(key, datetime.fromisoformat(start), datetime.fromisoformat(end), title)
+    start, end, title = parse_event_line(line)
+    return CalendarOccurrence(event_key(start, end, title), start, end, title)
 
 
 def match_student(raw_name, students):

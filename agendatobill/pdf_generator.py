@@ -6,6 +6,7 @@ import zlib
 from datetime import datetime, timezone
 
 from fpdf import FPDF
+from flask import current_app
 from sqlalchemy import func, text, update
 
 from agendatobill.billing import (
@@ -14,11 +15,10 @@ from agendatobill.billing import (
     PARIS,
     display_name,
     duration_hours,
-    event_key,
     invoice_basename,
     match_invoice_client,
     paris_date,
-    parse_event_line,
+    parse_billing_event,
 )
 from agendatobill.models import (
     RAW_EVENTS_KEY,
@@ -35,6 +35,7 @@ from agendatobill.models import (
 )
 
 RECAP_FILENAME = "recapitulatif_urssaf.txt"
+RECAP_FAILED = "Le récapitulatif URSSAF n’a pas été actualisé. Tu peux le recalculer depuis les archives."
 FRENCH_MONTHS = [
     "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
     "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
@@ -234,12 +235,10 @@ def store_recap(text):
             content=payload,
             created_at=datetime.now(timezone.utc),
         ))
-        db.session.commit()
         return
     if bytes(row.content or b"") == payload:
         return
     row.content = payload
-    db.session.commit()
 
 
 def invoice_amount(row):
@@ -278,11 +277,23 @@ def refresh_urssaf_recap():
         lines.append("Aucune facture générée.\n")
     lines.append(f"\nTOTAL FACTURE : {grand:.2f} EUR\n")
     store_recap("".join(lines))
+    db.session.commit()
+
+
+def try_refresh_urssaf_recap():
+    """Keep archived invoices committed if rebuilding the summary fails."""
+    try:
+        refresh_urssaf_recap()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.error("Could not rebuild the URSSAF summary.")
+        return False
+    return True
 
 
 def process_events(selected_keys, *, calendar_revision=None):
     """Generate invoices for the selected, known and previously unbilled lessons."""
-    result = {"created": 0, "skipped": 0, "warnings": [], "files": []}
+    result = {"created": 0, "skipped": 0, "warnings": [], "files": [], "recap_failed": False}
     selected = {key for key in (selected_keys or []) if key}
 
     raw_events = cache_text(RAW_EVENTS_KEY)
@@ -294,17 +305,16 @@ def process_events(selected_keys, *, calendar_revision=None):
 
     lines = raw_events.strip().split("\n")
     invoiced = invoiced_keys()
+    result["skipped"] = len(selected & invoiced)
+    selected -= invoiced
 
     for line_number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         try:
-            start, end, raw_name = parse_event_line(line)
-            key = event_key(start, end, raw_name)
+            event = parse_billing_event(line)
+            start, end, raw_name, key = event.start, event.end, event.title, event.key
             if key not in selected:
-                continue
-            if key in invoiced:
-                result["skipped"] += 1
                 continue
 
             duration = duration_hours(start, end)
@@ -316,6 +326,10 @@ def process_events(selected_keys, *, calendar_revision=None):
                 db.session.rollback()
                 result["warnings"].append(CALENDAR_CHANGED)
                 break
+            if db.session.get(InvoicedEvent, key) is not None:
+                db.session.rollback()
+                result["skipped"] += 1
+                continue
 
             assignment = db.session.get(EventClientAssignment, key, populate_existing=True)
             student_key, error = match_invoice_client(raw_name, students_map(), assignment)
@@ -348,7 +362,7 @@ def process_events(selected_keys, *, calendar_revision=None):
             # Keep each invoice and its billed-event marker in the same transaction.
             db.session.add(InvoicedEvent(event_key=key))
             db.session.commit()
-            invoiced.add(key)
+            selected.discard(key)
 
             result["created"] += 1
             result["files"].append(filename)
@@ -361,7 +375,7 @@ def process_events(selected_keys, *, calendar_revision=None):
             result["warnings"].append(f"Ligne {line_number} ignorée : {exc}")
 
     if result["created"] > 0:
-        refresh_urssaf_recap()
+        result["recap_failed"] = not try_refresh_urssaf_recap()
 
     print(f"Termine. {result['created']} facture(s), {result['skipped']} deja facturee(s).")
     return result

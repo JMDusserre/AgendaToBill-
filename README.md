@@ -103,6 +103,16 @@ Run this command from the repository root and open **http://localhost:5001**. Th
 
 To trace invoice generation, follow the `/generate` route in `app.py` to `process_events()` in `pdf_generator.py`. Each invoice and its billed-event marker are committed together. On **Factures**, use **Associer ou créer un client** when a course title has no unique match. Choose an existing record or create one with the same fields as **Clients**. Both actions return to the course for review. The choice is saved for that occurrence, and invoicing uses the selected record’s current rate.
 
+### Calendar verification and historical invoices
+
+Invoice selections are checked against a complete read of the active calendar before issuing. An empty successful read clears the calendar. A failed or partial read keeps the last agenda for reference and blocks invoicing until a complete read succeeds.
+
+The billing key includes the provider, calendar, and event identity. Recurring lessons use their original occurrence identifier after a move. [Google Calendar recurring events](https://developers.google.com/workspace/calendar/api/guides/recurringevents) · [iCalendar RECURRENCE-ID](https://www.rfc-editor.org/rfc/rfc5545.html#section-3.8.4.4)
+
+For older invoices, the app records a separate link only when the old start, end and normalized title identify a unique occurrence in a complete snapshot of the active calendar. The database keeps the existing keys, invoice numbers, filenames and PDF bytes. When several occurrences match, or another occurrence already claims that historical key, the app reports the conflict and blocks disputed occurrences, even if they later move. Resolve those cases separately after checking the archive. A lesson already moved or renamed before its first exact match, an archive without an event key, or a lesson recreated under a different provider identity cannot be matched reliably. Compare those courses with the archive before invoicing.
+
+If issuing succeeds and the URSSAF summary update fails, the page displays both the success and a separate warning. Use **Recalculer le récapitulatif URSSAF** in the archives to rebuild the summary from the stored PDFs.
+
 Use English for developer documentation, comments and docstrings. Keep customer-facing text in French.
 
 ## Configuration and data

@@ -4,9 +4,10 @@ import os
 from datetime import datetime, timedelta, timezone
 
 import caldav
+import recurring_ical_events
 from dotenv import load_dotenv
 
-from agendatobill.billing import PARIS, expand_occurrences, is_all_day
+from agendatobill.billing import CalendarOccurrence, PARIS, as_utc, is_all_day, stable_event_key
 from agendatobill.paths import env_file
 
 
@@ -38,27 +39,29 @@ def sync_window(now):
     return start, now + SYNC_FUTURE
 
 
-def rrule_text(vevent):
-    if not hasattr(vevent, "rrule"):
-        return None
-    value = vevent.rrule.value
-    return value if isinstance(value, str) else str(value)
-
-
-def exdates_of(vevent):
-    if not hasattr(vevent, "exdate"):
-        return []
-    value = vevent.exdate.value
-    items = value if isinstance(value, list) else [value]
-    return [item for item in items if isinstance(item, datetime)]
-
-
-def calendar_events(calendar, window_start, window_end):
-    """Request expanded events when the calendar client supports that option."""
-    try:
-        return calendar.search(start=window_start, end=window_end, event=True, expand=True)
-    except TypeError:
-        return calendar.search(start=window_start, end=window_end, event=True)
+def _occurrences(resource, calendar_id, window_start, window_end):
+    # Read the intact recurrence set. Server-side expansion may omit RECURRENCE-ID
+    # for the first occurrence, and client expansion needs detached exceptions.
+    calendar = resource.icalendar_instance
+    components = calendar.walk("VEVENT")
+    if not components:
+        raise ValueError("Missing calendar event.")
+    recurring = any({"RRULE", "RDATE", "RECURRENCE-ID"}.intersection(event) for event in components)
+    if recurring:
+        components = recurring_ical_events.of(calendar).between(window_start, window_end)
+    for event in components:
+        title = str(event.get("SUMMARY", "")).strip()
+        if not title or event.get("STATUS") == "CANCELLED":
+            continue
+        start, end = event.start, event.end
+        if is_all_day(start, end):
+            continue
+        start, end = as_utc(start), as_utc(end)
+        if end <= start or end <= window_start or start >= window_end:
+            continue
+        original_start = event.decoded("RECURRENCE-ID") if recurring else None
+        key = stable_event_key("icloud", calendar_id, str(event.get("UID", "")).strip(), original_start)
+        yield CalendarOccurrence(key, start, end, title)
 
 
 def fetch_icloud_events(email, password, window_start, window_end):
@@ -71,36 +74,24 @@ def fetch_icloud_events(email, password, window_start, window_end):
             calendars = list(client.principal().calendars())
             for calendar in calendars:
                 try:
-                    events = calendar_events(calendar, window_start, window_end)
+                    calendar_id = str(calendar.url or "").rstrip("/")
+                    events = list(calendar.search(start=window_start, end=window_end, event=True, expand=False))
                 except Exception:
                     failed += 1
                     continue
                 for event in events:
                     try:
-                        vevent = event.vobject_instance.vevent
-                        summary = str(vevent.summary.value).strip() if hasattr(vevent, "summary") else ""
-                        if not summary:
-                            continue
-                        start = vevent.dtstart.value
-                        end = vevent.dtend.value if hasattr(vevent, "dtend") else start
-                        if is_all_day(start, end):
-                            continue
-                        instances = expand_occurrences(
-                            start, end, rrule_text(vevent), exdates_of(vevent), window_start, window_end,
-                        )
-                        occurrences.extend((start, end, summary) for start, end in instances)
+                        occurrences.extend(_occurrences(event, calendar_id, window_start, window_end))
                     except Exception:
                         skipped += 1
     except Exception:
         raise CalendarError("Connexion iCloud impossible. Vérifie le compte et le mot de passe pour application.") from None
 
-    if not calendars or failed == len(calendars):
+    if failed and failed == len(calendars):
         raise CalendarError("Aucun calendrier iCloud n’a pu être lu.")
-    if not occurrences and (skipped or failed):
-        raise CalendarError("La lecture des événements iCloud a échoué.")
     notices = []
     if failed:
-        notices.append(f"{failed} calendrier(s) illisible(s) ignoré(s).")
+        notices.append(f"{failed} calendrier(s) iCloud illisible(s).")
     if skipped:
-        notices.append(f"{skipped} événement(s) illisible(s) ignoré(s).")
+        notices.append(f"{skipped} événement(s) iCloud illisible(s).")
     return occurrences, notices

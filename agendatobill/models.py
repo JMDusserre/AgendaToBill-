@@ -4,12 +4,13 @@ import json
 from datetime import datetime, timezone
 
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 db = SQLAlchemy()
 
 RAW_EVENTS_KEY = "raw_events"
 AGENDA_EVENTS_KEY = "agenda_events"
+BILLING_SNAPSHOT_KEY = "billing_snapshot"
 
 
 class Student(db.Model):
@@ -36,6 +37,16 @@ class InvoicedEvent(db.Model):
     __tablename__ = "invoiced_event"
 
     event_key = db.Column(db.String(500), primary_key=True)
+
+
+class LegacyInvoiceMatch(db.Model):
+    """Preserve historical keys while remembering confirmed and disputed matches."""
+
+    __tablename__ = "legacy_invoice_match"
+
+    event_key = db.Column(db.String(500), primary_key=True)
+    legacy_key = db.Column(db.String(500), nullable=False, index=True)
+    confirmed = db.Column(db.Boolean, nullable=False)
 
 
 class InvoiceDocument(db.Model):
@@ -141,7 +152,11 @@ def reassign_event_clients(old_name, new_name):
 
 
 def invoiced_keys():
-    return {row.event_key for row in InvoicedEvent.query.all()}
+    return (
+        set(db.session.scalars(select(InvoicedEvent.event_key)))
+        | set(db.session.scalars(select(InvoiceDocument.event_key).where(InvoiceDocument.event_key.is_not(None))))
+        | set(db.session.scalars(select(LegacyInvoiceMatch.event_key).where(LegacyInvoiceMatch.confirmed)))
+    )
 
 
 def lock_calendar_revision(revision):
