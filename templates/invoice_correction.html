@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+
+{% macro amount(value, missing) %}
+    {% if value is none %}{{ missing }}{% else %}{{ '%.2f' | format(value) | replace('.', ',') }} €{% endif %}
+{% endmacro %}
+
+{% block content %}
+<a href="{{ url_for('index') }}">Retour aux factures</a>
+<h2>Préparer une correction</h2>
+<section class="card">
+    <h3>{{ alert.title }}</h3>
+    <dl>
+        <dt>Facture d’origine{% if alert.invoice_number %} n° {{ alert.invoice_number }}{% endif %}</dt>
+        <dd>
+            {{ alert.original.date or 'Date du cours indisponible' }} ·
+            {% if alert.original.duration %}{{ alert.original.duration | replace('.', ',') }} h{% else %}Durée indisponible{% endif %} ·
+            {{ amount(original_amount, 'Montant indisponible') }}
+            <a href="{{ url_for('view_file', filename=alert.filename) }}">Ouvrir le PDF original</a>
+        </dd>
+        <dt>Dernières données synchronisées</dt>
+        <dd>
+            {% if alert.cancelled %}
+                Cours annulé · {{ amount(corrected_amount, 'À confirmer') }} pour une annulation intégrale
+            {% else %}
+                {{ alert.current.date }} · {{ alert.current.duration | replace('.', ',') }} h ·
+                {{ amount(corrected_amount, 'Montant corrigé à confirmer') }}
+            {% endif %}
+        </dd>
+    </dl>
+</section>
+
+<section class="card">
+    <form method="post" action="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if error %}<p class="warning" role="alert">{{ error }}</p>{% endif %}
+        <div class="form-group">
+            <label for="correction-case">Situation de la facture</label>
+            <select id="correction-case" name="case" required>
+                <option value="">Choisir</option>
+                {% for value, label in cases.items() %}
+                    <option value="{{ value }}"{% if value == case %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% if not alert.cancelled %}
+            <div class="form-group">
+                <label for="corrected-amount">Montant corrigé en euros</label>
+                <input id="corrected-amount" name="corrected_amount" inputmode="decimal" value="{{ amount_input }}">
+            </div>
+        {% endif %}
+        <button type="submit" class="btn">Afficher l’aperçu</button>
+    </form>
+</section>
+
+{% if steps %}
+    <section class="card" aria-labelledby="invoice-correction-preview">
+        <h3 id="invoice-correction-preview">Aperçu de la correction</h3>
+        <ul>
+            {% for step in steps %}
+                <li>
+                    {{ step.label }}
+                    {% if step.is_document %} · {{ amount(step.amount, 'Montant à vérifier') }}{% endif %}
+                    {% if step.label == 'Facture rectificative' %} · mention « Annule et remplace »{% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+        {% if case == 'test' %}
+            <p>Cette option concerne les documents fictifs de la base de test.</p>
+        {% else %}
+            <p>À reprendre sur le document correctif · le numéro et la date d’émission de la facture d’origine.</p>
+        {% endif %}
+    </section>
+{% endif %}
+{% endblock %}

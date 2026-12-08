@@ -5,7 +5,8 @@ import math
 import os
 import secrets
 import zipfile
-from datetime import datetime, timezone
+from datetime import timezone
+from decimal import Decimal
 from hashlib import sha256
 from urllib.parse import urlparse
 
@@ -13,6 +14,7 @@ from dotenv import load_dotenv
 from flask import (
     Flask,
     abort,
+    current_app,
     flash,
     redirect,
     render_template,
@@ -23,6 +25,7 @@ from flask import (
 )
 from sqlalchemy import delete
 from sqlalchemy.exc import SQLAlchemyError
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.serving import WSGIRequestHandler
 
 import agendatobill.pdf_generator as pdf_generator
@@ -30,11 +33,11 @@ from agendatobill import google_sign_in
 from agendatobill.billing import (
     CALENDAR_CHANGED,
     PARIS,
-    as_utc,
     display_name,
     duration_hours,
     file_matches_person,
     fold_name,
+    lesson_time_slot,
     match_invoice_client,
     parse_billing_event,
     pre_selected,
@@ -52,7 +55,9 @@ from agendatobill.calendar_sources import (
 from agendatobill.calendar_sync import CalendarError
 from agendatobill.database import database_uri, initialize_database
 from agendatobill.google_oauth import GoogleRequestError
+from agendatobill.invoice_corrections import CORRECTION_CASES, correction_steps, parse_corrected_amount
 from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
+from agendatobill.issued_lessons import lesson_alerts, record_linked_lesson
 from agendatobill.models import (
     BILLING_SNAPSHOT_KEY,
     RAW_EVENTS_KEY,
@@ -60,6 +65,7 @@ from agendatobill.models import (
     InvoiceDocument,
     InvoiceReview,
     InvoicedEvent,
+    IssuedLesson,
     LegacyInvoiceMatch,
     Student,
     cache_text,
@@ -71,32 +77,13 @@ from agendatobill.models import (
     students_map,
 )
 from agendatobill.paths import env_file
+from agendatobill.profiles import profile_env
 
 load_dotenv(env_file(), override=True)
 
-app = Flask(__name__)
-app.config.update(
-    SECRET_KEY=os.environ.get("SECRET_KEY"),
-    CALENDAR_SECRET=os.environ.get("CALENDAR_ENCRYPTION_SECRET") or os.environ.get("SECRET_KEY"),
-    GOOGLE_CLIENT_ID=(os.environ.get("GOOGLE_CLIENT_ID") or "").strip(),
-    GOOGLE_CLIENT_SECRET=(os.environ.get("GOOGLE_CLIENT_SECRET") or "").strip(),
-    GOOGLE_REDIRECT_URI=(os.environ.get("GOOGLE_REDIRECT_URI") or "").strip(),
-    GOOGLE_SIGN_IN_EMAIL=(os.environ.get("GOOGLE_SIGN_IN_EMAIL") or "").strip().casefold(),
-    GOOGLE_SIGN_IN_REDIRECT_URI=(
-        os.environ.get("GOOGLE_SIGN_IN_REDIRECT_URI") or "http://localhost:5001/login/google/callback"
-    ).strip(),
-    SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SAMESITE="Lax",
-    SQLALCHEMY_DATABASE_URI=database_uri(),
-    SQLALCHEMY_TRACK_MODIFICATIONS=False,
-    SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "hide_parameters": True},
-)
-db.init_app(app)
-app.register_blueprint(settings)
 SIGN_IN_ENDPOINTS = {"login", "google_login_start", "google_login_callback"}
-
-if not app.config["SECRET_KEY"]:
-    app.config["SECRET_KEY"] = secrets.token_hex(32)
+SECONDARY_PREFIX = "JEAN_MICHEL_"
+SECONDARY_PATH = "/jean-michel"
 
 
 def csrf_token():
@@ -114,15 +101,14 @@ def validate_csrf():
         abort(400)
 
 
-@app.context_processor
 def inject_csrf():
     return {"csrf_token": csrf_token()}
 
 
 def app_credentials():
     load_dotenv(env_file(), override=True)
-    username = (os.environ.get("APP_USERNAME") or "Simon Granger").strip()
-    password = (os.environ.get("APP_PASSWORD") or "").strip()
+    username = (profile_env("APP_USERNAME") or current_app.config["DEFAULT_APP_USERNAME"]).strip()
+    password = (profile_env("APP_PASSWORD") or "").strip()
     return username, password
 
 
@@ -134,10 +120,9 @@ def same_text(given, expected, ignore_case=False):
         expected = expected.casefold()
     if not expected or len(given) != len(expected):
         return False
-    return secrets.compare_digest(given, expected)
+    return secrets.compare_digest(given.encode(), expected.encode())
 
 
-@app.before_request
 def require_login():
     if request.method == "POST":
         validate_csrf()
@@ -147,7 +132,6 @@ def require_login():
         return redirect(url_for("login"))
 
 
-@app.after_request
 def protect_sign_in_responses(response):
     if request.endpoint in SIGN_IN_ENDPOINTS:
         response.headers["Cache-Control"] = "no-store"
@@ -161,7 +145,8 @@ def safe_filename(filename):
 
 def redirect_back(fallback):
     parsed = urlparse(request.referrer or "")
-    if parsed.netloc == request.host and parsed.path.startswith("/") and not parsed.path.startswith("//"):
+    within_workspace = parsed.path.startswith(f"{request.script_root}/")
+    if parsed.netloc == request.host and within_workspace and not parsed.path.startswith("//"):
         query = f"?{parsed.query}" if parsed.query else ""
         return redirect(parsed.path + query)
     return redirect(fallback)
@@ -177,7 +162,7 @@ def unique_notes(notes):
     return ordered
 
 
-def get_preview_data(student_db, history=None):
+def get_preview_data(student_db):
     """Build selectable rows from the cached events using the current student rates."""
     assignments = {row.event_key: row for row in EventClientAssignment.query.all()}
     invoiced = invoiced_keys()
@@ -187,8 +172,7 @@ def get_preview_data(student_db, history=None):
     raw_events = cache_text(RAW_EVENTS_KEY)
     if raw_events is None:
         return [], "0.00", ["Aucun événement synchronisé."]
-    if history is None:
-        history = InvoiceHistory()
+    history = InvoiceHistory()
     lines = raw_events.strip().split("\n")
 
     for line in lines:
@@ -220,6 +204,7 @@ def get_preview_data(student_db, history=None):
         if montant is not None:
             total_global += montant
         preview_data.append({
+            "occurrence": event,
             "event_key": key,
             "anchor": f"course-{sha256(key.encode()).hexdigest()}",
             "pre_selected": billable and (assignment is not None or pre_selected(raw_name, student_db)),
@@ -231,8 +216,7 @@ def get_preview_data(student_db, history=None):
             "associated_client": student_key if assignment is not None else None,
             "event_title": raw_name,
             "suggested_client_name": suggested_client_name(raw_name),
-            "date": as_utc(start).astimezone(PARIS).strftime("%d/%m"),
-            "lesson_time": as_utc(start).astimezone(PARIS).strftime("%d/%m/%Y à %H:%M"),
+            "lesson_time": lesson_time_slot(start, end),
             "nom": display_name(student_key) if student_key is not None else raw_name,
             "duree": f"{duration:.2f}",
             "rate": f"{rate:.2f}" if billable else None,
@@ -299,7 +283,6 @@ def list_archives_with_info(search_query=""):
     return groups
 
 
-@app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
         expected_username, expected_password = app_credentials()
@@ -308,10 +291,14 @@ def login():
         if username_ok and password_ok:
             return _complete_sign_in(expected_username)
         flash("Nom ou mot de passe incorrect.")
-    return render_template("login.html", google_sign_in_ready=google_sign_in.configured())
+    return render_template(
+        "login.html",
+        google_sign_in_ready=google_sign_in.configured(),
+        profile_name=app_credentials()[0],
+        profile_link=current_app.config.get("PROFILE_LINK"),
+    )
 
 
-@app.post("/login/google")
 def google_login_start():
     if not google_sign_in.configured():
         flash("La connexion Google reste à configurer dans .env.")
@@ -324,7 +311,6 @@ def google_login_start():
         return redirect(url_for("login"))
 
 
-@app.get("/login/google/callback")
 def google_login_callback():
     if not google_sign_in.configured():
         return redirect(url_for("login"))
@@ -360,13 +346,11 @@ def _complete_sign_in(username):
     return redirect(url_for(destination))
 
 
-@app.route("/logout", methods=["POST"])
 def logout():
     _clear_session()
     return redirect(url_for("login"))
 
 
-@app.route("/", methods=["GET"])
 def index():
     search_query = request.args.get("search", "").strip().lower()
     if not search_query:
@@ -377,23 +361,16 @@ def index():
         sync = CalendarSyncResult([], current_connection().revision)
     connection = current_connection()
     student_db = {}
-    already_issued = []
     if sync.revision == connection.revision and active_provider(connection):
         student_db = students_map()
-        history = InvoiceHistory()
-        preview_data, total, warnings = get_preview_data(student_db, history)
-        for event in load_agenda_events():
-            invoice = history.links.get(event.get("event_key"))
-            if invoice:
-                date = as_utc(datetime.fromisoformat(event["iso_start"])).astimezone(PARIS)
-                already_issued.append((event["summary"], date.strftime("%d/%m/%Y à %H:%M"), invoice))
+        preview_data, total, warnings = get_preview_data(student_db)
     else:
         preview_data, total, warnings = [], "0.00", []
     return render_template(
         "invoices.html",
         page="factures",
         preview_data=preview_data,
-        already_issued=already_issued,
+        lesson_alerts=lesson_alerts(),
         total=total,
         archives=list_archives_with_info(search_query),
         search_query=search_query,
@@ -404,7 +381,6 @@ def index():
     )
 
 
-@app.route("/agenda", methods=["GET"])
 def agenda():
     if not active_provider(current_connection()):
         return redirect(url_for("calendar_settings.index"))
@@ -417,7 +393,6 @@ def agenda():
     )
 
 
-@app.route("/clients", methods=["GET"])
 def clients():
     students = students_map()
     filenames = [
@@ -462,20 +437,19 @@ def client_name_conflicts(name, students, *, ignored=()):
     return any(fold_name(key) == normalized_name for key in students if key not in ignored)
 
 
-@app.route("/clients/save", methods=["POST"])
 def save_client():
     try:
         details = client_form_fields(request.form)
     except ValueError as exc:
         flash(str(exc), "warning")
-        return redirect("/clients")
+        return redirect(url_for("clients"))
     eleve = details["nom"]
     original = request.form.get("original", "").strip()
 
     students = students_map()
     if client_name_conflicts(eleve, students, ignored=(eleve, original)):
         flash("Une autre fiche correspond déjà à ce nom (accents ignorés).", "warning")
-        return redirect("/clients")
+        return redirect(url_for("clients"))
     if original and original in students and original != eleve:
         previous = db.session.get(Student, original, with_for_update=True, populate_existing=True)
         if previous is not None:
@@ -491,10 +465,9 @@ def save_client():
     row.adresse = details["adresse"]
     db.session.commit()
     flash("Fiche enregistrée.", "success")
-    return redirect("/clients")
+    return redirect(url_for("clients"))
 
 
-@app.route("/clients/delete", methods=["POST"])
 def delete_client():
     eleve = (request.form.get("eleve") or "").strip()
     students = students_map()
@@ -508,10 +481,9 @@ def delete_client():
         db.session.delete(row)
         db.session.commit()
         flash("Fiche supprimée.", "success")
-    return redirect("/clients")
+    return redirect(url_for("clients"))
 
 
-@app.route("/delete_file", methods=["POST"])
 def delete_file():
     filename = request.form.get("filename")
     if safe_filename(filename):
@@ -524,7 +496,7 @@ def delete_file():
                 except pdf_generator.InvoiceNumberingError as exc:
                     db.session.rollback()
                     flash(str(exc), "warning")
-                    return redirect_back("/")
+                    return redirect_back(url_for("index"))
             billed = db.session.get(InvoicedEvent, document.event_key) if document.event_key else None
             if billed is not None:
                 db.session.delete(billed)
@@ -533,15 +505,15 @@ def delete_file():
                     LegacyInvoiceMatch.legacy_key == document.event_key,
                 ))
             db.session.execute(delete(InvoiceReview).where(InvoiceReview.filename == document.filename))
+            db.session.execute(delete(IssuedLesson).where(IssuedLesson.filename == document.filename))
             db.session.delete(document)
             db.session.commit()
             if was_invoice and not pdf_generator.try_refresh_urssaf_recap():
                 flash(pdf_generator.RECAP_FAILED, "warning")
             flash("Fichier supprimé.", "success")
-    return redirect_back("/")
+    return redirect_back(url_for("index"))
 
 
-@app.post("/invoices/associate-client")
 def associate_invoice_client():
     creating = request.form.get("action") == "create"
 
@@ -612,7 +584,38 @@ def flash_existing_invoice(keys):
         flash(invoice.filename, "existing_invoice")
 
 
-@app.post("/invoices/review")
+def prepare_invoice_correction(event_key):
+    alert = next((alert for alert in lesson_alerts() if alert.event_key == event_key), None)
+    if alert is None:
+        abort(404)
+    invoice = db.session.get(InvoiceDocument, alert.filename)
+    if invoice is None:
+        abort(404)
+    amount = pdf_generator.amount_in_pdf_bytes(invoice.content)
+    original_amount = Decimal(str(amount)) if amount is not None else None
+    case = request.form.get("case", "")
+    amount_input = request.form.get("corrected_amount", "")
+    corrected_amount = Decimal("0") if alert.cancelled else None
+    error = None
+    steps = []
+    if request.method == "POST":
+        try:
+            if case not in CORRECTION_CASES:
+                raise ValueError("Choisis la situation de la facture.")
+            if not alert.cancelled:
+                corrected_amount = parse_corrected_amount(amount_input)
+            steps = correction_steps(
+                case, cancelled=alert.cancelled, original_amount=original_amount, corrected_amount=corrected_amount,
+            )
+        except ValueError as exc:
+            error = str(exc)
+    return render_template(
+        "invoice_correction.html", page="factures", alert=alert, cases=CORRECTION_CASES, case=case,
+        original_amount=original_amount, corrected_amount=corrected_amount, amount_input=amount_input,
+        steps=steps, error=error,
+    )
+
+
 def review_invoice():
     revision = request.form.get("calendar_revision")
     key = request.form.get("event_key", "")
@@ -626,8 +629,7 @@ def review_invoice():
         flash_existing_invoice([key])
         return redirect(url_for("index"))
 
-    history = InvoiceHistory()
-    rows, _, _ = get_preview_data(students_map(), history)
+    rows, _, _ = get_preview_data(students_map())
     row = next((row for row in rows if row["event_key"] == key), None)
     candidates = {invoice.filename: invoice for invoice in row["historical_candidates"]} if row else {}
     if not candidates or set(request.form.getlist("candidate_invoice")) != candidates.keys():
@@ -644,6 +646,7 @@ def review_invoice():
             flash("Cette facture ne peut plus être liée à ce cours.", "warning")
             return redirect(url_for("index"))
         db.session.add(InvoiceReview(event_key=key, filename=filename, linked=True))
+        record_linked_lesson(row["occurrence"], filename)
     elif request.form.get("different") == "1":
         db.session.add_all(InvoiceReview(event_key=key, filename=name, linked=False) for name in candidates)
     else:
@@ -661,7 +664,6 @@ def review_invoice():
     return redirect(url_for("index", _anchor=row["anchor"]))
 
 
-@app.route("/generate", methods=["POST"])
 def generate():
     connection = current_connection()
     if not active_provider(connection):
@@ -674,7 +676,7 @@ def generate():
         return redirect(url_for("index"))
     if not selected:
         flash("Aucun événement sélectionné.", "warning")
-        return redirect("/")
+        return redirect(url_for("index"))
     sync = sync_active_calendar()
     if sync.revision != revision:
         warnings = sync.notices
@@ -696,10 +698,9 @@ def generate():
         flash(pdf_generator.RECAP_FAILED, "warning")
     for warning in unique_notes(result["warnings"]):
         flash(warning, "warning")
-    return redirect("/")
+    return redirect(url_for("index"))
 
 
-@app.post("/refresh_recap")
 def refresh_recap():
     if pdf_generator.try_refresh_urssaf_recap():
         flash("Récapitulatif URSSAF recalculé.", "success")
@@ -708,12 +709,11 @@ def refresh_recap():
     return redirect(url_for("index"))
 
 
-@app.route("/download_zip", methods=["POST"])
 def download_zip():
     documents = InvoiceDocument.query.order_by(InvoiceDocument.filename).all()
     if not documents:
         flash("Aucun document à archiver.", "warning")
-        return redirect("/")
+        return redirect(url_for("index"))
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for document in documents:
@@ -727,7 +727,6 @@ def download_zip():
     )
 
 
-@app.route("/view/<filename>")
 def view_file(filename):
     if not safe_filename(filename):
         abort(404)
@@ -756,11 +755,6 @@ def urssaf_totals():
     return totals
 
 
-# Gunicorn imports app:app, so storage setup runs before it serves requests.
-with app.app_context():
-    initialize_database()
-
-
 class LocalRequestHandler(WSGIRequestHandler):
     """Keep query parameters, including OAuth authorization codes, out of access logs."""
 
@@ -773,6 +767,104 @@ class LocalRequestHandler(WSGIRequestHandler):
             super().log_request(code, size)
         finally:
             self.path = path
+
+
+def create_profile_app(*, prefix="", mount="", workspace=None, database_override=None):
+    profile = Flask(__name__)
+
+    def env(key):
+        return (os.environ.get(prefix + key) or "").strip()
+
+    secret_key = os.environ.get(prefix + "SECRET_KEY") or ""
+    profile.config.update(
+        DEFAULT_APP_USERNAME="Jean-Michel Dusserre" if prefix else "Simon Granger",
+        PROFILE_ENV_PREFIX=prefix,
+        REQUIRE_INVOICE_ISSUER=bool(prefix),
+        SECRET_KEY=secret_key or secrets.token_hex(32),
+        CALENDAR_SECRET=os.environ.get(prefix + "CALENDAR_ENCRYPTION_SECRET") or secret_key,
+        GOOGLE_CLIENT_ID=env("GOOGLE_CLIENT_ID"),
+        GOOGLE_CLIENT_SECRET=env("GOOGLE_CLIENT_SECRET"),
+        GOOGLE_REDIRECT_URI=env("GOOGLE_REDIRECT_URI"),
+        GOOGLE_SIGN_IN_EMAIL=env("GOOGLE_SIGN_IN_EMAIL").casefold(),
+        GOOGLE_SIGN_IN_REDIRECT_URI=(
+            env("GOOGLE_SIGN_IN_REDIRECT_URI") or f"http://localhost:5001{mount}/login/google/callback"
+        ),
+        SESSION_COOKIE_NAME="agenda_jean_michel" if prefix else "session",
+        SESSION_COOKIE_PATH=mount or "/",
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SQLALCHEMY_DATABASE_URI=database_uri(database_override),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True, "hide_parameters": True},
+    )
+    db.init_app(profile)
+    profile.register_blueprint(settings)
+    profile.context_processor(inject_csrf)
+    profile.before_request(require_login)
+    profile.after_request(protect_sign_in_responses)
+    profile.add_url_rule("/login", view_func=login, methods=["GET", "POST"])
+    profile.add_url_rule("/login/google", view_func=google_login_start, methods=["POST"])
+    profile.add_url_rule("/login/google/callback", view_func=google_login_callback)
+    profile.add_url_rule("/logout", view_func=logout, methods=["POST"])
+    profile.add_url_rule("/", view_func=index)
+    profile.add_url_rule("/agenda", view_func=agenda)
+    profile.add_url_rule("/clients", view_func=clients)
+    profile.add_url_rule("/clients/save", view_func=save_client, methods=["POST"])
+    profile.add_url_rule("/clients/delete", view_func=delete_client, methods=["POST"])
+    profile.add_url_rule("/delete_file", view_func=delete_file, methods=["POST"])
+    profile.add_url_rule("/invoices/associate-client", view_func=associate_invoice_client, methods=["POST"])
+    profile.add_url_rule("/invoices/review", view_func=review_invoice, methods=["POST"])
+    profile.add_url_rule("/invoices/correction/<event_key>", view_func=prepare_invoice_correction,
+                         methods=["GET", "POST"])
+    profile.add_url_rule("/generate", view_func=generate, methods=["POST"])
+    profile.add_url_rule("/refresh_recap", view_func=refresh_recap, methods=["POST"])
+    profile.add_url_rule("/download_zip", view_func=download_zip, methods=["POST"])
+    profile.add_url_rule("/view/<filename>", view_func=view_file)
+    with profile.app_context():
+        if prefix and not (secret_key and (env("APP_PASSWORD") or google_sign_in.configured())):
+            raise ValueError("The secondary workspace needs a persistent key and a sign-in method.")
+        initialize_database(workspace=workspace, import_legacy=not prefix)
+    return profile
+
+
+def create_application():
+    secondary_database = (os.environ.get(SECONDARY_PREFIX + "DATABASE_URL") or "").strip()
+    primary = create_profile_app(workspace="primary" if secondary_database else None)
+    if not secondary_database:
+        return primary
+
+    secondary_secret = os.environ.get(SECONDARY_PREFIX + "SECRET_KEY") or ""
+    if secondary_secret == primary.config["SECRET_KEY"]:
+        primary.logger.error("The secondary workspace needs a separate session key.")
+        return primary
+
+    try:
+        secondary = create_profile_app(
+            prefix=SECONDARY_PREFIX, mount=SECONDARY_PATH,
+            workspace="jean-michel", database_override=secondary_database,
+        )
+    except ValueError:
+        primary.logger.error("The secondary workspace configuration or database ownership is invalid.")
+        return primary
+    except SQLAlchemyError:
+        primary.logger.error("The secondary workspace database could not be initialized.")
+        return primary
+
+    primary.config["PROFILE_LINK"] = {
+        "url": f"{SECONDARY_PATH}/login",
+        "name": os.environ.get(SECONDARY_PREFIX + "APP_USERNAME") or secondary.config["DEFAULT_APP_USERNAME"],
+    }
+    secondary.config["PROFILE_LINK"] = {
+        "url": "/login",
+        "name": os.environ.get("APP_USERNAME") or primary.config["DEFAULT_APP_USERNAME"],
+    }
+    primary.config["REQUIRE_INVOICE_ISSUER"] = True
+    primary.wsgi_app = DispatcherMiddleware(primary.wsgi_app, {SECONDARY_PATH: secondary.wsgi_app})
+    return primary
+
+
+# Gunicorn continues to serve app:app, including any mounted workspace.
+app = create_application()
 
 
 if __name__ == "__main__":

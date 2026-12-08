@@ -76,7 +76,7 @@ creationForm.addEventListener("submit", async event => {
     closeDialog.disabled = true;
     const fallback = "Impossible d’enregistrer la fiche. Réessaie.";
     try {
-        const response = await fetch(creationForm.action, {
+        const response = await fetch(creationForm.getAttribute("action"), {
             method: "POST",
             headers: { Accept: "application/json" },
             body: new FormData(creationForm)

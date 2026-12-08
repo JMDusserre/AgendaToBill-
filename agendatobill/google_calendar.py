@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from flask import current_app
 
 from agendatobill import google_oauth
-from agendatobill.billing import CalendarOccurrence, as_utc, stable_event_key
+from agendatobill.billing import CalendarOccurrence, CalendarRead, as_utc, calendar_scope, missing_occurrences, stable_event_key
 from agendatobill.calendar_sync import CalendarError
 
 
@@ -108,11 +108,30 @@ def _event_time(value):
     return as_utc(timestamp)
 
 
-def fetch_events(credentials, window_start, window_end):
-    """Return timed, non-cancelled occurrences from the selected calendar."""
+def _timed_event(item, calendar_id, scope, *, fallback_title=""):
+    title = (item.get("summary") or "").strip() or fallback_title
+    if item.get("status") == "cancelled" or not title:
+        return None
+    start, end = item["start"], item["end"]
+    if start.get("date") and end.get("date"):
+        return None
+    start, end = _event_time(start), _event_time(end)
+    recurring_id = item.get("recurringEventId")
+    original_start = None
+    if recurring_id:
+        original = item["originalStartTime"]
+        original_start = _event_time(original) if original.get("dateTime") else date.fromisoformat(original["date"])
+    key = stable_event_key("google", calendar_id, recurring_id or item["id"], original_start)
+    return CalendarOccurrence(key, start, end, title, scope, item["id"])
+
+
+def fetch_events(credentials, window_start, window_end, *, tracked=()):
+    """Read the selected calendar and explicitly check missing issued lessons."""
     calendar_id = credentials["calendar_id"]
+    scope = calendar_scope("google", calendar_id)
     path = "/calendars/" + quote(calendar_id, safe="") + "/events"
     events = []
+    cancelled = set()
     skipped = 0
     for item in _items(path, credentials, {
         "timeMin": as_utc(window_start).isoformat(),
@@ -123,23 +142,28 @@ def fetch_events(credentials, window_start, window_end):
         "maxResults": 250,
     }):
         try:
-            title = (item.get("summary") or "").strip()
-            if item.get("status") == "cancelled" or not title:
-                continue
-            start, end = item["start"], item["end"]
-            if start.get("date") and end.get("date"):
-                continue
-            start, end = _event_time(start), _event_time(end)
-            recurring_id = item.get("recurringEventId")
-            original_start = None
-            if recurring_id:
-                original = item["originalStartTime"]
-                original_start = (
-                    _event_time(original)
-                    if original.get("dateTime") else date.fromisoformat(original["date"])
-                )
-            key = stable_event_key("google", calendar_id, recurring_id or item["id"], original_start)
-            events.append(CalendarOccurrence(key, start, end, title))
+            event = _timed_event(item, calendar_id, scope)
+            if event:
+                events.append(event)
         except (AttributeError, KeyError, ValueError, TypeError):
             skipped += 1
-    return events, [f"{skipped} événement(s) Google Agenda illisible(s)."] if skipped else []
+    if not skipped:
+        seen = {event.key for event in events}
+        for previous in missing_occurrences(tracked, seen, scope, window_start):
+            item = google_oauth.request_json(
+                "GET", API_URL + path + "/" + quote(previous.remote_id, safe=""),
+                failure="Impossible de vérifier les cours facturés dans Google Agenda.",
+                headers={"Authorization": f"Bearer {credentials['access_token']}"}, allow_missing=True,
+            )
+            if item is None or item.get("status") == "cancelled":
+                cancelled.add(previous.key)
+                continue
+            try:
+                event = _timed_event(item, calendar_id, scope, fallback_title=previous.title)
+                if event:
+                    if event.key != previous.key:
+                        raise ValueError("The provider returned a different occurrence.")
+                    events.append(event)
+            except (AttributeError, KeyError, ValueError, TypeError):
+                skipped += 1
+    return CalendarRead(events, [f"{skipped} événement(s) Google Agenda illisible(s)."] if skipped else [], cancelled)

@@ -15,15 +15,16 @@ from agendatobill.models import (
     InvoicedEvent,
     Student,
     SyncCache,
+    WorkspaceOwner,
     db,
 )
 from agendatobill.paths import data_file, invoice_dir
 
 
-def database_uri():
+def database_uri(override=None):
     """Select the configured database or fall back to the local SQLite file."""
     forced = (os.environ.get("AGENDA_DATABASE_URL") or "").strip()
-    url = forced or (os.environ.get("DATABASE_URL") or "").strip()
+    url = override or forced or (os.environ.get("DATABASE_URL") or "").strip()
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
     if url.startswith("postgresql+psycopg://"):
@@ -120,11 +121,27 @@ def import_legacy_files():
     db.session.commit()
 
 
-def initialize_database():
+def claim_workspace_database(workspace):
+    """Bind the physical database before importing or writing workspace data."""
+    with db.engine.begin() as connection:
+        WorkspaceOwner.__table__.create(connection, checkfirst=True)
+        connection.execute(text(
+            "INSERT INTO workspace_owner (id, workspace) VALUES (1, :workspace) "
+            "ON CONFLICT (id) DO NOTHING"
+        ), {"workspace": workspace})
+        actual = connection.execute(text("SELECT workspace FROM workspace_owner WHERE id = 1")).scalar_one()
+        if actual != workspace:
+            raise ValueError("This database already belongs to a different workspace.")
+
+
+def initialize_database(*, workspace=None, import_legacy=True):
     """Prepare storage at startup inside the Flask application context."""
+    if workspace:
+        claim_workspace_database(workspace)
     db.create_all()
     ensure_invoice_columns()
-    import_legacy_files()
+    if import_legacy:
+        import_legacy_files()
     db.session.execute(text(
         "INSERT INTO calendar_connection (id, revision) VALUES (1, :revision) "
         "ON CONFLICT (id) DO NOTHING"

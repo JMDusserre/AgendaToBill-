@@ -34,9 +34,11 @@ def authorization_url(redirect_uri, scopes, state, verifier, **options):
     })
 
 
-def request_json(method, url, *, failure, **kwargs):
+def request_json(method, url, *, failure, allow_missing=False, **kwargs):
     try:
         response = requests.request(method, url, timeout=15, allow_redirects=False, **kwargs)
+        if allow_missing and response.status_code in (404, 410):
+            return None
         if response.status_code == 200:
             payload = response.json()
             if isinstance(payload, dict):

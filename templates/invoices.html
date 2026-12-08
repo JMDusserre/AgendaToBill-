@@ -1,6 +1,13 @@
 {% extends "base.html" %}
 {% from "_client_fields.html" import client_fields %}
 
+{% macro invoice_schedule(label, fields) %}
+    <p>
+        <strong>{{ label }}</strong> · {{ fields.date or 'Date indisponible' }} ·
+        {% if fields.duration %}{{ fields.duration | replace('.', ',') }} h{% else %}Durée indisponible{% endif %}
+    </p>
+{% endmacro %}
+
 {% block scripts %}
 {% if show_client_picker %}
     <script defer src="{{ url_for('static', filename='invoice-clients.js') }}"></script>
@@ -9,8 +16,9 @@
 
 {% block content %}
 <h2>🎸 Facturation</h2>
+<h3>À facturer</h3>
 {% if preview_data %}
-    <form action="/generate" method="POST">
+    <form action="{{ url_for('generate') }}" method="POST">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="calendar_revision" value="{{ calendar_revision }}">
         <div class="card">
@@ -18,7 +26,7 @@
                 Coche les cours à facturer. Associe un client aux cours qui restent à identifier.
             </p>
             <table>
-                <tr><th></th><th>Événement</th><th>Date</th><th>Durée</th><th>€</th></tr>
+                <tr><th></th><th>Événement</th><th>Horaires</th><th>Durée</th><th>€</th></tr>
                 {% for row in preview_data %}
                 <tr id="{{ row.anchor }}" class="invoice-course" tabindex="-1">
                     <td>
@@ -50,7 +58,7 @@
                             </button>
                         {% endif %}
                     </td>
-                    <td>{{ row.date }}</td>
+                    <td>{{ row.lesson_time }}</td>
                     <td>{{ row.duree }}h</td>
                     <td>{{ row.montant }}</td>
                 </tr>
@@ -66,6 +74,36 @@
     <div class="card" style="text-align: center; color: #8e8e93; font-size: 14px;">
         Aucun événement n'est en attente de validation.
     </div>
+{% endif %}
+
+{% if lesson_alerts %}
+    <section class="card" aria-labelledby="issued-lesson-changes">
+        <h3 id="issued-lesson-changes">À vérifier</h3>
+        <ul class="archive-list">
+            {% for alert in lesson_alerts %}
+                <li>
+                    <div>
+                        <strong>
+                            {% if alert.cancelled %}Annulé après facturation
+                            {% elif alert.original.complete %}Date ou durée modifiée
+                            {% else %}Données d’origine incomplètes{% endif %}
+                        </strong> · {{ alert.title }}
+                        {{ invoice_schedule('Facture d’origine', alert.original) }}
+                        {% if not alert.cancelled %}
+                            {{ invoice_schedule('Agenda synchronisé', alert.current) }}
+                        {% endif %}
+                        <a href="{{ url_for('view_file', filename=alert.filename) }}">
+                            {% if alert.invoice_number %}Ouvrir le PDF n° {{ alert.invoice_number }}
+                            {% else %}Ouvrir le PDF original · {{ alert.filename }}{% endif %}
+                        </a>
+                        <a class="btn-edit" href="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
+                            Préparer une correction
+                        </a>
+                    </div>
+                </li>
+            {% endfor %}
+        </ul>
+    </section>
 {% endif %}
 
 {% for row in preview_data if row.historical_candidates %}
@@ -97,21 +135,6 @@
         </form>
     </section>
 {% endfor %}
-
-{% if already_issued %}
-    <details class="card">
-        <summary>Cours déjà facturés ({{ already_issued | length }})</summary>
-        <ul>
-            {% for title, lesson_time, invoice in already_issued %}
-                <li>{{ title }} · {{ lesson_time }} ·
-                    <a href="{{ url_for('view_file', filename=invoice.filename) }}">
-                        {% if invoice.invoice_number %}Facture n° {{ invoice.invoice_number }}{% else %}{{ invoice.filename }}{% endif %}
-                    </a>
-                </li>
-            {% endfor %}
-        </ul>
-    </details>
-{% endif %}
 
 {% if show_client_picker %}
     <dialog id="client-association-dialog" class="association-dialog" aria-labelledby="client-association-heading">
@@ -159,11 +182,11 @@
 <div class="card">
     <h3 style="margin-top: 0; font-size: 16px; text-transform: uppercase; color: #8e8e93;">📄 Base documentaire globale</h3>
 
-    <form action="/" method="GET" class="search-bar">
+    <form action="{{ url_for('index') }}" method="GET" class="search-bar">
         <input type="text" name="search" placeholder="Rechercher (ex: URSSAF, Nom)..." value="{{ search_query }}">
         <button type="submit">🔍</button>
         {% if search_query %}
-            <a href="/" class="btn-edit" style="margin-top: 0; padding: 10px; text-decoration: none; width: auto; flex: none;">❌</a>
+            <a href="{{ url_for('index') }}" class="btn-edit" style="margin-top: 0; padding: 10px; text-decoration: none; width: auto; flex: none;">❌</a>
         {% endif %}
     </form>
 
@@ -177,7 +200,7 @@
             <ul class="archive-list">
             {% for item in group.files %}
                 <li>
-                    <a href="/view/{{ item.filename }}" target="_blank" style="display: flex; align-items: center; text-decoration: none;">
+                    <a href="{{ url_for('view_file', filename=item.filename) }}" target="_blank" style="display: flex; align-items: center; text-decoration: none;">
                         {% if item.student %}
                             <span style="background: #eef7ff; color: #0056b3; padding: 4px 8px; border-radius: 6px; font-size: 11px; margin-right: 10px; font-weight: 600; border: 1px solid #b6d4fe; white-space: nowrap;">
                                 🎓 {{ item.student }}
@@ -185,7 +208,7 @@
                         {% endif %}
                         <span style="font-size: 14px; color: #007AFF; word-break: break-all;">📄 {{ item.filename }}</span>
                     </a>
-                    <form action="/delete_file" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer ce fichier définitivement ?');">
+                    <form action="{{ url_for('delete_file') }}" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer ce fichier définitivement ?');">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="filename" value="{{ item.filename }}">
                         <button type="submit" class="delete-icon" title="Supprimer">🗑️</button>
@@ -195,7 +218,7 @@
             </ul>
         </details>
         {% endfor %}
-        <form action="/download_zip" method="POST" style="margin-top: 20px;">
+        <form action="{{ url_for('download_zip') }}" method="POST" style="margin-top: 20px;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="btn btn-success">2. Télécharger l'archive ZIP</button>
         </form>

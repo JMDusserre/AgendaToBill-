@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import json
 import os
 import runpy
 import tempfile
@@ -11,10 +12,12 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
+from caldav.lib.error import NotFoundError
+from fpdf import FPDF
 from icalendar import Calendar, Event
 
 from agendatobill import google_calendar, google_oauth, pdf_generator
-from agendatobill.billing import event_key, stable_event_key
+from agendatobill.billing import event_key, lesson_time_slot, paris_date, stable_event_key
 from agendatobill.calendar_sources import current_connection, decrypt_credentials, encrypt_credentials
 from agendatobill.models import (
     AGENDA_EVENTS_KEY,
@@ -24,6 +27,7 @@ from agendatobill.models import (
     InvoiceDocument,
     InvoiceReview,
     InvoicedEvent,
+    IssuedLesson,
     LegacyInvoiceMatch,
     SavedCalendar,
     Student,
@@ -83,10 +87,11 @@ class CalendarSourceTests(unittest.TestCase):
 
         self.apple_title = "Cours Camille Martin"
         self.google_title = "Cours sur Google"
-        self.start = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0)
+        self.start = (datetime.now(timezone.utc) - timedelta(days=2)).replace(hour=9, minute=0, second=0, microsecond=0)
         self.end = self.start + timedelta(hours=1)
         self.apple_key = stable_event_key("icloud", APPLE_CALENDAR, "apple-lesson")
         self.google_items = None
+        self.google_lookup = {}
         self.fail_google_events = False
         self.apple_password = "fake-apple-app-password"
         self.access_token = "fake-google-access-token"
@@ -99,6 +104,7 @@ class CalendarSourceTests(unittest.TestCase):
         self.calendars = caldav_client.principal.return_value.calendars
         self.apple_calendar = mock.Mock(url=APPLE_CALENDAR)
         self.apple_calendar.search.return_value = [apple_resource(apple_event("apple-lesson", self.start, self.end))]
+        self.apple_calendar.get_event_by_uid.side_effect = self.apple_lookup
         self.calendars.return_value = [self.apple_calendar]
 
         self.client = self.app.test_client()
@@ -116,6 +122,12 @@ class CalendarSourceTests(unittest.TestCase):
     def revision(self):
         with self.app.app_context():
             return current_connection().revision
+
+    def apple_lookup(self, uid):
+        for resource in self.apple_calendar.search.return_value:
+            if any(event.get("UID") == uid for event in resource.icalendar_instance.walk("VEVENT")):
+                return resource
+        raise NotFoundError(uid)
 
     def google_request(self, method, url, **kwargs):
         if method == "POST":
@@ -155,6 +167,12 @@ class CalendarSourceTests(unittest.TestCase):
                     "summary": "Annulé", "status": "cancelled", "start": {"dateTime": self.start.isoformat()},
                     "end": {"dateTime": self.end.isoformat()},
                 }]}
+            elif "/calendars/test%2Fcalendar/events/" in url:
+                reply = self.google_lookup.get(url.rsplit("/", 1)[-1])
+                if reply is None:
+                    return SimpleNamespace(status_code=404)
+                if isinstance(reply, int):
+                    return SimpleNamespace(status_code=reply)
             else:
                 self.fail(f"Unexpected Google API endpoint: {url}")
         return SimpleNamespace(status_code=200, json=lambda: reply)
@@ -268,7 +286,7 @@ class CalendarSourceTests(unittest.TestCase):
         # The moved event is still on the agenda, but only the other occurrence is billable.
         self.assertIn('"summary": "Camille Martin"', self.client.get("/agenda").get_data(as_text=True))
         self.assertEqual(page.count('name="event_ids"'), 1)
-        self.assertNotIn(first, page)
+        self.assertNotIn(f'name="event_ids" value="{first}"', page)
         self.assertIn(second, page)
         self.post("/generate", event_ids=[first, second], calendar_revision=self.revision())
         with self.app.app_context():
@@ -301,7 +319,7 @@ class CalendarSourceTests(unittest.TestCase):
         page = self.client.get("/").get_data(as_text=True)
         self.assertIn('"summary": "Camille Martin"', self.client.get("/agenda").get_data(as_text=True))
         self.assertEqual(page.count('name="event_ids"'), 1)
-        self.assertNotIn(first, page)
+        self.assertNotIn(f'name="event_ids" value="{first}"', page)
         self.assertIn(second, page)
         self.post("/generate", event_ids=[first, second], calendar_revision=self.revision())
         with self.app.app_context():
@@ -312,7 +330,7 @@ class CalendarSourceTests(unittest.TestCase):
         legacy = event_key(self.start, self.end, self.apple_title)
         with self.app.app_context():
             filename = pdf_generator.generate_pdf_invoice(
-                "Camille Martin", "01/12/2026", 1, 40, start=self.start, end=self.end,
+                "Camille Martin", paris_date(self.start), 1, 40, start=self.start, end=self.end,
                 event_key=None if without_event_key else legacy,
             )
             if not without_event_key:
@@ -332,6 +350,258 @@ class CalendarSourceTests(unittest.TestCase):
         self.apple_calendar.search.return_value[0] = apple_resource(
             apple_event("apple-lesson", moved, moved + timedelta(hours=hours)),
         )
+
+    def change_apple_lesson(self, change):
+        if change == "cancelled":
+            self.apple_calendar.search.return_value = []
+            return None
+        start = self.start + timedelta(days=5) if change == "future" else self.start + timedelta(hours=4)
+        end = start + timedelta(hours=2 if change == "longer" else 1)
+        self.apple_calendar.search.return_value = [apple_resource(apple_event("apple-lesson", start, end))]
+        return start, end
+
+    def check_pending_change(self, change):
+        self.connect_apple()
+        checkbox = f'name="event_ids" value="{self.apple_key}"'
+        self.assertIn(checkbox, self.client.get("/").get_data(as_text=True))
+        revision = self.revision()
+        updated_times = self.change_apple_lesson(change)
+
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        page = self.client.get(rejected.location).get_data(as_text=True)
+        self.assertIn("sélection est périmée", page)
+        self.assert_no_invoices()
+        if change in ("cancelled", "future"):
+            self.assertNotIn(checkbox, page)
+            self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+            self.assert_no_invoices()
+        else:
+            self.assertIn(checkbox, page)
+            self.assertIn(lesson_time_slot(*updated_times), page)
+            self.assertIn(">2.00h<" if change == "longer" else ">1.00h<", page)
+            self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+            with self.app.app_context():
+                invoice = InvoiceDocument.query.filter_by(event_key=self.apple_key).one()
+                self.assertEqual(invoice.montant, 80 if change == "longer" else 40)
+        if change == "future":
+            with mock.patch("agendatobill.calendar_sources.datetime", wraps=datetime) as clock:
+                clock.now.return_value = updated_times[1] + timedelta(minutes=10)
+                self.assertIn(checkbox, self.client.get("/").get_data(as_text=True))
+
+    def test_pending_move_replaces_the_old_schedule(self):
+        self.check_pending_change("moved")
+
+    def test_pending_duration_change_updates_hours_and_amount(self):
+        self.check_pending_change("longer")
+
+    def test_pending_postponed_to_the_future_waits_until_ended(self):
+        self.check_pending_change("future")
+
+    def test_pending_cancellation_removes_the_lesson(self):
+        self.check_pending_change("cancelled")
+
+    def check_issued_lesson_change(self, change):
+        self.connect_apple()
+        revision = self.revision()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        original = self.issued_pdfs()
+        filename = next(iter(original))
+        updated_times = self.change_apple_lesson(change)
+
+        rejected = self.post("/generate", event_ids=self.apple_key, calendar_revision=revision)
+        page = self.client.get(rejected.location).get_data(as_text=True)
+        self.assertIn("sélection est périmée", page)
+        self.assertIn('href="/view/' + filename + '"', page)
+        self.assertIn("Ouvrir la facture existante", page)
+        self.assertNotIn("Cours déjà facturés (", page)
+        self.assertNotIn(f'name="event_ids" value="{self.apple_key}"', page)
+        if change == "moved":
+            self.assertNotIn("À vérifier", page)
+        elif updated_times:
+            self.assertIn("À vérifier", page)
+            self.assertNotIn("Annulé après facturation", page)
+            self.assertIn("Date ou durée modifiée", page)
+            self.assertIn("Ouvrir le PDF n° 1", page)
+            self.assertIn(paris_date(updated_times[0]), page)
+            self.assertIn(paris_date(self.start), page)
+            self.assertIn("1,00 h", page)
+            self.assertIn("2,00 h" if change == "longer" else "1,00 h", page)
+        else:
+            self.assertIn("À vérifier", page)
+            self.assertIn("Annulé après facturation", page)
+            self.assertNotIn("Agenda synchronisé", page)
+
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.assertEqual(self.issued_pdfs(), original)
+        self.assertEqual(self.client.get("/view/" + filename).data, original[filename][1])
+        with self.app.app_context():
+            row = db.session.get(IssuedLesson, self.apple_key)
+            self.assertEqual(json.loads(row.original), [paris_date(self.start), "1.00"])
+            self.assertEqual(row.cancelled, change == "cancelled")
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+
+    def test_issued_same_day_move_with_same_duration_needs_no_review(self):
+        self.check_issued_lesson_change("moved")
+
+    def test_issued_duration_change_shows_both_durations(self):
+        self.check_issued_lesson_change("longer")
+
+    def test_issued_future_postponement_keeps_the_invoice_and_requires_review(self):
+        self.check_issued_lesson_change("future")
+
+    def test_issued_cancellation_preserves_the_original_invoice(self):
+        self.check_issued_lesson_change("cancelled")
+
+    def test_preparing_each_correction_keeps_the_archive_and_number_unchanged(self):
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+        self.change_apple_lesson("longer")
+        page = self.client.get("/").get_data(as_text=True)
+        path = f"/invoices/correction/{self.apple_key}"
+        self.assertIn(f'href="{path}"', page)
+        preview = self.client.get(path).get_data(as_text=True)
+        self.assertIn("Ouvrir le PDF original", preview)
+        self.assertIn("40,00 €", preview)
+
+        for case, expected in (
+            ("test", ("Retirer le PDF fictif et reprendre la facturation",)),
+            ("unpaid", ("Facture rectificative", "Annule et remplace")),
+            ("paid", ("Avoir intégral", "Nouvelle facture")),
+        ):
+            with self.subTest(case=case):
+                prepared = self.post(path, case=case, corrected_amount="80,50")
+                self.assertEqual(prepared.status_code, 200)
+                page = prepared.get_data(as_text=True)
+                self.assertIn("Aperçu de la correction", page)
+                self.assertIn("80,50 €", page)
+                for label in expected:
+                    self.assertIn(label, page)
+
+        rejected = self.post(path, case="unpaid", corrected_amount="-12,345")
+        self.assertIn("Saisis un montant en euros", rejected.get_data(as_text=True))
+        self.assertEqual(self.issued_pdfs(), original)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+
+    def test_confirmed_cancellation_prepares_a_credit_without_another_invoice(self):
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+        self.change_apple_lesson("cancelled")
+        self.client.get("/")
+        path = f"/invoices/correction/{self.apple_key}"
+        for case in ("unpaid", "paid"):
+            with self.subTest(case=case):
+                page = self.post(path, case=case).get_data(as_text=True)
+                self.assertIn("Avoir intégral", page)
+                self.assertIn("40,00 €", page)
+                self.assertIn("Cours annulé", page)
+                self.assertNotIn("Nouvelle facture", page)
+                self.assertNotIn("Facture rectificative", page)
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_restoring_the_printed_fields_clears_the_alert_and_preserves_the_invoice(self):
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+        self.change_apple_lesson("future")
+        self.assertIn("À vérifier", self.client.get("/").get_data(as_text=True))
+        self.change_apple_lesson("moved")
+        self.assertNotIn("À vérifier", self.client.get("/").get_data(as_text=True))
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_partial_read_or_another_calendar_does_not_cancel_an_issued_lesson(self):
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+        self.apple_calendar.search.return_value = []
+        other = mock.Mock(url=APPLE_CALENDAR + "-other")
+        other.search.side_effect = OSError("Unreachable")
+        self.calendars.return_value = [self.apple_calendar, other]
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("Lecture partielle", page)
+        self.assertNotIn("Annulé après facturation", page)
+        self.apple_calendar.get_event_by_uid.assert_not_called()
+
+        other.search.side_effect = None
+        other.search.return_value = []
+        self.calendars.return_value = [other]
+        self.assertNotIn("Annulé après facturation", self.client.get("/").get_data(as_text=True))
+        with self.app.app_context():
+            self.assertFalse(db.session.get(IssuedLesson, self.apple_key).cancelled)
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_missing_icloud_occurrence_needs_an_explicit_exclusion(self):
+        uid = "apple-series"
+        rule = {"FREQ": ["DAILY"], "COUNT": [2]}
+        master = apple_event(uid, self.start, self.end, RRULE=rule)
+        self.apple_calendar.search.return_value = [apple_resource(master)]
+        self.connect_apple()
+        key = stable_event_key("icloud", APPLE_CALENDAR, uid, self.start)
+        self.post("/generate", event_ids=key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+
+        self.apple_calendar.search.return_value = []
+        self.apple_calendar.get_event_by_uid.side_effect = None
+        moved = self.start + timedelta(days=100)
+        self.apple_calendar.get_event_by_uid.return_value = apple_resource(
+            apple_event(uid, moved, moved + timedelta(hours=1), RRULE=rule),
+        )
+        self.assertNotIn("Annulé après facturation", self.client.get("/").get_data(as_text=True))
+        with self.app.app_context():
+            self.assertFalse(db.session.get(IssuedLesson, key).cancelled)
+
+        master.add("EXDATE", self.start)
+        self.apple_calendar.get_event_by_uid.return_value = apple_resource(master)
+        self.assertIn("Annulé après facturation", self.client.get("/").get_data(as_text=True))
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_icloud_can_find_a_lesson_moved_past_the_sync_window(self):
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.apple_calendar.search.return_value = []
+        self.apple_calendar.get_event_by_uid.side_effect = None
+        moved = self.start + timedelta(days=100)
+        end = moved + timedelta(hours=2)
+        self.apple_calendar.get_event_by_uid.return_value = apple_resource(apple_event("apple-lesson", moved, end))
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("À vérifier", page)
+        self.assertIn(paris_date(moved), page)
+        self.assertNotIn("Annulé après facturation", page)
+
+    def test_google_checks_a_missing_issued_lesson_before_reporting_cancellation(self):
+        def occurrence(start, end):
+            return {
+                "id": "google-lesson", "summary": self.apple_title,
+                "start": {"dateTime": start.isoformat()}, "end": {"dateTime": end.isoformat()},
+            }
+
+        self.google_items = [occurrence(self.start, self.end)]
+        self.authorize_google()
+        self.assertEqual(self.post("/settings/calendar/google/select", calendar_id="test/calendar").location, "/agenda")
+        key = stable_event_key("google", "test/calendar", "google-lesson")
+        self.post("/generate", event_ids=key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+        self.google_items = []
+        self.google_lookup["google-lesson"] = 503
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("Impossible de vérifier les cours facturés", page)
+        self.assertNotIn("Annulé après facturation", page)
+        with self.app.app_context():
+            self.assertFalse(db.session.get(IssuedLesson, key).cancelled)
+
+        moved = self.start + timedelta(days=100)
+        self.google_lookup["google-lesson"] = occurrence(moved, moved + timedelta(hours=1))
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("À vérifier", page)
+        self.assertNotIn("Annulé après facturation", page)
+
+        self.google_lookup["google-lesson"] = {"id": "google-lesson", "status": "cancelled"}
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("Annulé après facturation", page)
+        self.assertEqual(self.issued_pdfs(), original)
 
     def check_linked_move(self, hours, *, legacy):
         self.connect_apple()
@@ -353,7 +623,10 @@ class CalendarSourceTests(unittest.TestCase):
         page = self.client.get(rejected.location).get_data(as_text=True)
         self.assertIn("sélection est périmée", page)
         self.assertIn("Ouvrir la facture existante", page)
-        self.assertIn("Facture n° 1", page)
+        if hours == 2:
+            self.assertIn("Ouvrir le PDF n° 1", page)
+        else:
+            self.assertNotIn("À vérifier", page)
         self.assertNotIn('name="event_ids"', page)
         self.assertEqual(self.issued_pdfs(), original)
         self.assertNotEqual(self.revision(), old_revision)
@@ -407,7 +680,13 @@ class CalendarSourceTests(unittest.TestCase):
             "/invoices/review", event_key=self.apple_key, calendar_revision=revision,
             candidate_invoice=filename, link_invoice=filename,
         )
-        self.assertIn("Ouvrir la facture existante", self.client.get(linked.location).get_data(as_text=True))
+        page = self.client.get(linked.location).get_data(as_text=True)
+        self.assertIn("Ouvrir la facture existante", page)
+        if hours == 2:
+            self.assertIn("À vérifier", page)
+            self.assertIn("Facture d’origine", page)
+        else:
+            self.assertNotIn("À vérifier", page)
         self.client.get("/")
         self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
         with self.app.app_context():
@@ -422,6 +701,44 @@ class CalendarSourceTests(unittest.TestCase):
 
     def test_keyless_legacy_invoice_requires_review_after_move_only(self):
         self.check_unlinked_move(1, without_event_key=True)
+
+    def test_incomplete_legacy_invoice_shows_unknown_duration_without_guessing(self):
+        _, filename, _ = self.archive_legacy_invoice(without_event_key=True)
+        incomplete = FPDF()
+        incomplete.add_page()
+        incomplete.set_font("Helvetica")
+        incomplete.cell(120, 10, "Facture n° 1")
+        incomplete.cell(120, 10, f"Date du cours : {paris_date(self.start)}")
+        content = bytes(incomplete.output())
+        with self.app.app_context():
+            db.session.get(InvoiceDocument, filename).content = content
+            db.session.commit()
+
+        self.connect_apple()
+        linked = self.post(
+            "/invoices/review", event_key=self.apple_key, calendar_revision=self.revision(),
+            candidate_invoice=filename, link_invoice=filename,
+        )
+        page = self.client.get(linked.location).get_data(as_text=True)
+        self.assertIn("Données d’origine incomplètes", page)
+        self.assertIn("Durée indisponible", page)
+        self.assertIn("Ouvrir le PDF n° 1", page)
+        self.assertNotIn(f'name="event_ids" value="{self.apple_key}"', page)
+
+        with self.app.app_context():
+            row = db.session.get(IssuedLesson, self.apple_key)
+            self.assertEqual(json.loads(row.original), [paris_date(self.start), None])
+            # Earlier versions could populate missing originals from the observed occurrence.
+            row.original = row.latest
+            row.original_source = "observed"
+            db.session.commit()
+        page = self.client.get("/").get_data(as_text=True)
+        self.assertIn("Durée indisponible", page)
+        with self.app.app_context():
+            self.assertEqual(json.loads(db.session.get(IssuedLesson, self.apple_key).original),
+                             [paris_date(self.start), None])
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.assertEqual(self.issued_pdfs(), {filename: (1, content)})
 
     def test_two_distinct_lessons_for_same_student_can_be_billed_after_review(self):
         _, filename, original_pdf = self.archive_legacy_invoice()

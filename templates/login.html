@@ -9,6 +9,11 @@
 <body>
     <div class="card">
         <h2>App Guitare</h2>
+        {% if profile_link %}
+            <p>Connexion à <strong>{{ profile_name }}</strong><br>
+                <a href="{{ profile_link.url }}">Accéder au compte {{ profile_link.name }}</a>
+            </p>
+        {% endif %}
         {% with messages = get_flashed_messages() %}
             {% for message in messages %}<div class="warning">{{ message }}</div>{% endfor %}
         {% endwith %}

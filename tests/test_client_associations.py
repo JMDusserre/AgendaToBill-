@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agendatobill.billing import ASSIGNED_CLIENT_MISSING, CalendarOccurrence, stable_event_key
+from agendatobill.billing import ASSIGNED_CLIENT_MISSING, CalendarOccurrence, CalendarRead, stable_event_key
 from agendatobill.models import (
     CalendarConnection,
     EventClientAssignment,
@@ -61,7 +61,7 @@ class ClientAssociationTests(unittest.TestCase):
         ]
         self.manual_key, self.automatic_key, self.other_occurrence = [event.key for event in self.events]
         self.enterContext(mock.patch(
-            "agendatobill.calendar_sources.fetch_icloud_events", return_value=(self.events, []),
+            "agendatobill.calendar_sources.fetch_icloud_events", return_value=CalendarRead(self.events),
         ))
         self.client = self.app.test_client()
         self.client.get("/login")

@@ -5,7 +5,6 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass, replace
-import os
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -18,12 +17,14 @@ from agendatobill import google_calendar
 from agendatobill.billing import (
     CALENDAR_CHANGED,
     STABLE_KEY_PREFIX,
+    as_utc,
     event_key,
     event_status,
     starts_before_day,
 )
 from agendatobill.calendar_sync import CalendarError, fetch_icloud_events, icloud_credentials, sync_window
 from agendatobill.google_oauth import GoogleRequestError
+from agendatobill.issued_lessons import observe_issued_lessons, tracked_occurrences
 from agendatobill.models import (
     BILLING_SNAPSHOT_KEY,
     RAW_EVENTS_KEY,
@@ -40,6 +41,7 @@ from agendatobill.models import (
     write_cache,
     write_sync,
 )
+from agendatobill.profiles import profile_env
 
 PROVIDER_LABELS = {"icloud": "Apple iCloud", "google": "Google Agenda"}
 STALE_AGENDA = "L’agenda précédent reste consultable. La facturation est bloquée jusqu’à une synchronisation complète."
@@ -103,18 +105,18 @@ def saved_credentials(provider):
     raise CalendarError(f"Connecte d’abord {PROVIDER_LABELS[provider]} dans les réglages.")
 
 
-def _read_events(provider, credentials, now):
+def _read_events(provider, credentials, now, tracked):
     window_start, window_end = sync_window(now)
     if provider == "icloud":
-        events, notices = fetch_icloud_events(credentials["email"], credentials["password"], window_start, window_end)
+        read = fetch_icloud_events(
+            credentials["email"], credentials["password"], window_start, window_end, tracked=tracked,
+        )
     else:
-        events, notices = google_calendar.fetch_events(credentials, window_start, window_end)
-    if notices:
-        raise CalendarError("Lecture partielle de l’agenda. " + " ".join(notices))
-    if (os.environ.get("SYNC_START_DATE") or "").strip():
-        events = [event for event in events if not starts_before_day(event.start, window_start.date())]
+        read = google_calendar.fetch_events(credentials, window_start, window_end, tracked=tracked)
+    if read.notices:
+        raise CalendarError("Lecture partielle de l’agenda. " + " ".join(read.notices))
     occurrences = {}
-    for event in events:
+    for event in read.occurrences:
         title = " ".join(event.title.replace("|", " ").splitlines()).strip()
         if not title or event.end <= event.start:
             continue
@@ -122,7 +124,9 @@ def _read_events(provider, credentials, now):
         if event.key in occurrences and occurrences[event.key] != event:
             raise CalendarError("Lecture partielle de l’agenda. Deux événements ont le même identifiant.")
         occurrences[event.key] = event
-    return sorted(occurrences.values(), key=lambda event: (event.start, event.end, event.key))
+    if read.cancelled.intersection(occurrences):
+        raise CalendarError("Lecture partielle de l’agenda. Un cours est à la fois présent et annulé.")
+    return replace(read, occurrences=sorted(occurrences.values(), key=lambda event: (event.start, event.end, event.key)))
 
 
 def _link_legacy_history(occurrences):
@@ -178,8 +182,16 @@ def _link_legacy_history(occurrences):
     return billed
 
 
-def _write_snapshot(occurrences, now):
+def _write_snapshot(read, now):
+    window_start, window_end = sync_window(now)
+    limit_day = window_start.date() if (profile_env("SYNC_START_DATE") or "").strip() else None
+    occurrences = [
+        event for event in read.occurrences
+        if as_utc(event.start) < as_utc(window_end) and as_utc(event.end) > as_utc(window_start)
+        and not starts_before_day(event.start, limit_day)
+    ]
     billed = _link_legacy_history(occurrences)
+    observe_issued_lessons(read)
     raw_lines = []
     agenda_events = []
     completed = []
@@ -205,7 +217,7 @@ def activate_calendar(provider, credentials, revision):
     """Validate the candidate before atomically replacing the active calendar."""
     _cipher()
     now = datetime.now(timezone.utc)
-    occurrences = _read_events(provider, credentials, now)
+    read = _read_events(provider, credentials, now, tracked_occurrences())
     updated = db.session.execute(
         update(CalendarConnection)
         .where(CalendarConnection.id == 1, CalendarConnection.revision == revision)
@@ -219,7 +231,7 @@ def activate_calendar(provider, credentials, revision):
         saved = SavedCalendar(provider=provider)
         db.session.add(saved)
     saved.credentials = encrypt_credentials(credentials)
-    _write_snapshot(occurrences, now)
+    _write_snapshot(read, now)
     db.session.commit()
     return []
 
@@ -234,8 +246,9 @@ def sync_active_calendar():
         credentials = saved_credentials(provider)
         original = credentials.copy()
         now = datetime.now(timezone.utc)
+        tracked = tracked_occurrences()
         db.session.rollback()
-        occurrences = _read_events(provider, credentials, now)
+        read = _read_events(provider, credentials, now, tracked)
         if not lock_calendar_revision(revision):
             db.session.rollback()
             return CalendarSyncResult([CALENDAR_CHANGED])
@@ -246,7 +259,7 @@ def sync_active_calendar():
             return CalendarSyncResult([CALENDAR_CHANGED])
         if saved is not None and credentials != original:
             saved.credentials = encrypt_credentials(credentials)
-        changed = _write_snapshot(occurrences, now)
+        changed = _write_snapshot(read, now)
         if changed:
             revision = uuid4().hex
             current_connection().revision = revision

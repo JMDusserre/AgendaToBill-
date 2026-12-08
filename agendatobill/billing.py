@@ -3,7 +3,7 @@
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -22,9 +22,35 @@ class CalendarOccurrence:
     start: datetime
     end: datetime
     title: str
+    calendar_scope: str = ""
+    remote_id: str = ""
 
     def cache_line(self):
-        return json.dumps((self.key, self.start.isoformat(), self.end.isoformat(), self.title), ensure_ascii=False)
+        return json.dumps((
+            self.key, self.start.isoformat(), self.end.isoformat(), self.title, self.calendar_scope, self.remote_id,
+        ), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class CalendarRead:
+    occurrences: list[CalendarOccurrence]
+    notices: list[str] = field(default_factory=list)
+    cancelled: set[str] = field(default_factory=set)
+
+
+def calendar_scope(provider, calendar_id):
+    """Identify a calendar without putting its provider ID in the billing UI."""
+    return sha256(json.dumps((provider, calendar_id)).encode()).hexdigest()
+
+
+def missing_occurrences(tracked, seen, scope, window_start):
+    """Recheck recent lessons and follow postponements beyond the normal window."""
+    for event in tracked:
+        if (
+            event.calendar_scope == scope and event.remote_id and event.key not in seen
+            and as_utc(event.end) > as_utc(window_start)
+        ):
+            yield event
 
 
 SELECTION_KEYWORDS = ("cours", "rdv", "coaching", "consultation")
@@ -96,6 +122,12 @@ def paris_date(dt):
     return as_utc(dt).astimezone(PARIS).strftime("%d/%m/%Y")
 
 
+def lesson_time_slot(start, end):
+    start, end = as_utc(start).astimezone(PARIS), as_utc(end).astimezone(PARIS)
+    end_format = "%H:%M" if end.date() == start.date() else "%d/%m/%Y à %H:%M"
+    return f"{start:%d/%m/%Y à %H:%M} – {end.strftime(end_format)}"
+
+
 def starts_before_day(start, day):
     """Check whether the lesson starts before the given calendar day in Paris."""
     if day is None:
@@ -165,8 +197,8 @@ def parse_event_line(line):
 def parse_billing_event(line):
     """Read the current queue format or a legacy cached event."""
     if line.startswith("["):
-        key, start, end, title = json.loads(line)
-        return CalendarOccurrence(key, datetime.fromisoformat(start), datetime.fromisoformat(end), title)
+        key, start, end, title, *source = json.loads(line)
+        return CalendarOccurrence(key, datetime.fromisoformat(start), datetime.fromisoformat(end), title, *source)
     start, end, title = parse_event_line(line)
     return CalendarOccurrence(event_key(start, end, title), start, end, title)
 

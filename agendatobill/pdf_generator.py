@@ -2,7 +2,6 @@
 
 import os
 import re
-import zlib
 from datetime import datetime, timezone
 
 from fpdf import FPDF
@@ -15,12 +14,15 @@ from agendatobill.billing import (
     PARIS,
     display_name,
     duration_hours,
+    event_status,
     invoice_basename,
     match_invoice_client,
     paris_date,
     parse_billing_event,
 )
+from agendatobill.invoice_fields import pdf_plain_text, printed_duration
 from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
+from agendatobill.issued_lessons import record_issued_lesson
 from agendatobill.models import (
     RAW_EVENTS_KEY,
     EventClientAssignment,
@@ -35,6 +37,7 @@ from agendatobill.models import (
     lock_calendar_revision,
     students_map,
 )
+from agendatobill.profiles import profile_env
 
 RECAP_FILENAME = "recapitulatif_urssaf.txt"
 RECAP_FAILED = "Le récapitulatif URSSAF n’a pas été actualisé. Tu peux le recalculer depuis les archives."
@@ -52,16 +55,8 @@ class InvoiceNumberingError(Exception):
     """An archived invoice needs verification before the counter can be initialized."""
 
 
-def pdf_plain_text(content):
-    raw = bytes(content or b"")
-    chunks = [raw]
-    for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S):
-        data = match.group(1)
-        try:
-            chunks.append(zlib.decompress(data))
-        except zlib.error:
-            chunks.append(data)
-    return b"\n".join(chunks).decode("latin-1", "replace")
+class InvoiceIssuerError(Exception):
+    """The workspace must be configured with its own invoice issuer."""
 
 
 def course_moment(filename, created_at=None):
@@ -94,7 +89,7 @@ def pdf_text(value):
 
 
 def starting_invoice_number():
-    raw = (os.environ.get("STARTING_INVOICE_NUMBER") or "1").strip()
+    raw = (profile_env("STARTING_INVOICE_NUMBER") or "1").strip()
     try:
         number = int(raw)
     except ValueError:
@@ -164,7 +159,27 @@ def unique_invoice_filename(basename):
     return f"{stem}_{index}{ext}"
 
 
+def invoice_issuer():
+    name = (profile_env("INVOICE_ISSUER_NAME") or "").strip()
+    siren = (profile_env("INVOICE_ISSUER_SIREN") or "").strip()
+    if name and siren:
+        registration_note = (profile_env("INVOICE_REGISTRATION_NOTE") or "").strip()
+        vat_note = (profile_env("INVOICE_VAT_NOTE") or "").strip()
+        return name, siren, registration_note, vat_note
+    if name or siren or current_app.config.get("REQUIRE_INVOICE_ISSUER"):
+        raise InvoiceIssuerError(
+            "Facturation bloquée : renseignez le nom et le SIREN du prestataire de cet espace."
+        )
+    return (
+        "Jean-Michel Dusserre",
+        "912 347 028",
+        "Dispensé de l'immatriculation au RCS et au RM",
+        "TVA non applicable, art. 293 B du CGI.",
+    )
+
+
 def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", adresse="", start=None, end=None, event_key=None):
+    issuer_name, issuer_siren, registration_note, vat_note = invoice_issuer()
     number = next_invoice_number()
     pdf = FPDF()
     pdf.add_page()
@@ -177,9 +192,10 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
     pdf.ln(6)
 
     pdf.set_font("Helvetica", size=11)
-    pdf.cell(200, 6, txt=pdf_text("Prestataire : Jean-Michel Dusserre"), ln=True)
-    pdf.cell(200, 6, txt="SIREN : 912 347 028", ln=True)
-    pdf.cell(200, 6, txt=pdf_text("Dispensé de l'immatriculation au RCS et au RM"), ln=True)
+    pdf.cell(200, 6, txt=pdf_text(f"Prestataire : {issuer_name}"), ln=True)
+    pdf.cell(200, 6, txt=pdf_text(f"SIREN : {issuer_siren}"), ln=True)
+    if registration_note:
+        pdf.cell(200, 6, txt=pdf_text(registration_note), ln=True)
     pdf.ln(15)
 
     pdf.set_font("Helvetica", style="B", size=12)
@@ -196,7 +212,7 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
     pdf.set_font("Helvetica", size=11)
     pdf.cell(200, 6, txt=pdf_text(f"Élève : {student_name}"), ln=True)
     pdf.cell(200, 6, txt=pdf_text(f"Date du cours : {date_str}"), ln=True)
-    pdf.cell(200, 6, txt=pdf_text(f"Durée : {duration:.2f} heure(s)"), ln=True)
+    pdf.cell(200, 6, txt=pdf_text(f"Durée : {printed_duration(duration)} heure(s)"), ln=True)
     pdf.ln(10)
 
     pdf.set_font("Helvetica", style="B", size=14)
@@ -204,7 +220,8 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
     pdf.ln(5)
 
     pdf.set_font("Helvetica", style="I", size=10)
-    pdf.cell(200, 6, txt=pdf_text("TVA non applicable, art. 293 B du CGI."), ln=True)
+    if vat_note:
+        pdf.cell(200, 6, txt=pdf_text(vat_note), ln=True)
     pdf.cell(200, 6, txt=pdf_text("Paiement à réception par virement bancaire ou espèces."), ln=True)
 
     if start is not None and end is not None:
@@ -318,6 +335,9 @@ def process_events(selected_keys, *, calendar_revision=None):
             start, end, raw_name, key = event.start, event.end, event.title, event.key
             if key not in selected:
                 continue
+            if calendar_revision is not None and event_status(start, end) != "terminé":
+                result["warnings"].append(CALENDAR_CHANGED)
+                continue
 
             duration = duration_hours(start, end)
             if duration <= 0:
@@ -368,14 +388,16 @@ def process_events(selected_keys, *, calendar_revision=None):
                 end,
                 key,
             )
-            # Keep each invoice and its billed-event marker in the same transaction.
+            # Insert the PDF before its schedule record, then commit both with the billed marker.
+            db.session.flush()
+            record_issued_lesson(event, filename)
             db.session.add(InvoicedEvent(event_key=key))
             db.session.commit()
             selected.discard(key)
 
             result["created"] += 1
             result["files"].append(filename)
-        except InvoiceNumberingError as exc:
+        except (InvoiceNumberingError, InvoiceIssuerError) as exc:
             db.session.rollback()
             result["warnings"].append(str(exc))
             break

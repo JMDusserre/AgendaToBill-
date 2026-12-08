@@ -13,6 +13,15 @@ AGENDA_EVENTS_KEY = "agenda_events"
 BILLING_SNAPSHOT_KEY = "billing_snapshot"
 
 
+class WorkspaceOwner(db.Model):
+    """Prevent two workspaces from claiming the same database."""
+
+    __tablename__ = "workspace_owner"
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    workspace = db.Column(db.String(32), nullable=False)
+
+
 class Student(db.Model):
     __tablename__ = "student"
 
@@ -73,6 +82,23 @@ class InvoiceReview(db.Model):
         primary_key=True, index=True,
     )
     linked = db.Column(db.Boolean, nullable=False)
+
+
+class IssuedLesson(db.Model):
+    """Keep the original invoice fields and last observation separately from the PDF."""
+
+    __tablename__ = "issued_lesson"
+
+    event_key = db.Column(db.String(500), primary_key=True)
+    filename = db.Column(db.String(255), db.ForeignKey("invoice_document.filename", ondelete="CASCADE"),
+                         nullable=False, index=True)
+    original = db.Column(db.Text, nullable=False)
+    latest = db.Column(db.Text, nullable=False)
+    original_source = db.Column(db.String(12), nullable=False)
+    cancelled = db.Column(db.Boolean, nullable=False, default=False)
+    # Retain the columns created by the earlier acknowledgement workflow.
+    revision = db.Column(db.String(32), nullable=False)
+    reviewed = db.Column(db.Boolean, nullable=False, default=False)
 
 
 class InvoiceCounter(db.Model):

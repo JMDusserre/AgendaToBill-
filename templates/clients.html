@@ -10,7 +10,7 @@
 
 <div class="card" style="background: #eef7ff; border: 1px solid #b6d4fe;">
     <h3 style="margin-top: 0; font-size: 16px; color: #0056b3;">Ajouter / Modifier un élève</h3>
-    <form action="/clients/save" method="POST">
+    <form action="{{ url_for('save_client') }}" method="POST">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" id="form-original" name="original" value="">
         {{ client_fields("form") }}
@@ -33,8 +33,8 @@
         <ul class="archive-list" style="margin-top: 5px;">
         {% for file in client_invoices[nom] %}
             <li>
-                <a href="/view/{{ file }}" target="_blank" style="font-size: 14px;">📄 {{ file }}</a>
-                <form action="/delete_file" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer la facture de {{ nom.title() }} ?');">
+                <a href="{{ url_for('view_file', filename=file) }}" target="_blank" style="font-size: 14px;">📄 {{ file }}</a>
+                <form action="{{ url_for('delete_file') }}" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer la facture de {{ nom.title() }} ?');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <input type="hidden" name="filename" value="{{ file }}">
                     <button type="submit" class="delete-icon" title="Supprimer">🗑️</button>
@@ -53,7 +53,7 @@
                 data-adresse="{{ data.adresse }}">
             ✏️ Modifier
         </button>
-        <form action="/clients/delete" method="POST" style="margin: 0;" onsubmit="return confirm('Supprimer définitivement la fiche de {{ nom.title() }} ?');">
+        <form action="{{ url_for('delete_client') }}" method="POST" style="margin: 0;" onsubmit="return confirm('Supprimer définitivement la fiche de {{ nom.title() }} ?');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="eleve" value="{{ nom }}">
             <button type="submit" class="delete-icon" style="font-size: 20px; padding: 10px;" title="Supprimer">🗑️</button>

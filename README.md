@@ -1,6 +1,6 @@
 # AgendaToBill
 
-AgendaToBill is a single-user Flask app for billing guitar lessons. It imports events from Apple iCloud or Google Calendar, lets the user review and select completed lessons, then generates and archives one PDF invoice per selected lesson. The interface and PDFs are in French.
+AgendaToBill is a Flask app for billing guitar lessons. Each workspace imports events from Apple iCloud or Google Calendar, lets its user review and select completed lessons, then generates and archives one PDF invoice per selected lesson. The interface and PDFs are in French.
 
 ## Run locally
 
@@ -28,7 +28,7 @@ Open [http://localhost:5001](http://localhost:5001) and sign in with the values 
 
 ### Sign in with Google
 
-The login screen also offers **Se connecter avec Google**. This option opens the existing single-user profile for one configured Google address. The local name and password continue to work. Google sign-in asks for identity and email, and calendar access is granted separately in **Réglages**.
+The login screen also offers **Se connecter avec Google**. Each workspace supports one configured Google address. The local name and password continue to work. Google sign-in asks for identity and email, and calendar access is granted separately in **Réglages**.
 
 1. In Google Auth Platform, open the **Web application** OAuth client and add `http://localhost:5001/login/google/callback` to **Authorized redirect URIs**. Keep the calendar callback if you use Google Agenda. Add the Google account to **Test users** when the OAuth app is in Testing. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect)
 2. In your profile’s `.env`, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GOOGLE_SIGN_IN_EMAIL` to the Gmail or Google Workspace address allowed to sign in. The local redirect URI above is the default. Set `GOOGLE_SIGN_IN_REDIRECT_URI` only if you registered a different callback.
@@ -38,7 +38,7 @@ The login screen also offers **Se connecter avec Google**. This option opens the
 
 - **Apple iCloud.** Enter your Apple Account email and an [Apple app-specific password](https://support.apple.com/fr-fr/102654). Existing installations with both `ICLOUD_EMAIL` and `ICLOUD_PASSWORD` continue to use iCloud until a connection is selected in Settings.
 - **Google Agenda.** Authorize read-only access in Google and choose the calendar to sync. The app requests access to list calendars and read events. It syncs the selected calendar only.
-- **Switching providers.** The app retains one connection for Apple and one for Google. In **Réglages**, use **Activer Apple iCloud** or **Activer Google Agenda** to reuse a saved connection. One source is active at a time. After a successful read, the app replaces both calendar caches and invalidates older billing selections. Students, archived invoices, invoice numbers and billed-event history stay in the same database. Use a separate instance and database for a different person.
+- **Switching providers.** Each workspace retains one connection for Apple and one for Google. In **Réglages**, use **Activer Apple iCloud** or **Activer Google Agenda** to reuse a saved connection. One source is active at a time. After a successful read, the app replaces both calendar caches and invalidates older billing selections. Students, archived invoices, invoice numbers and billed-event history stay in the workspace database.
 
 Credentials entered in Settings and Google tokens are encrypted in the server database. Keep `SECRET_KEY` private and persistent. You can set a separate persistent `CALENDAR_ENCRYPTION_SECRET` to decouple calendar encryption from Flask sessions. If the encryption secret changes, reconnect the calendar. The local server omits query strings from access logs. For any custom access log on a hosted instance, use a format that also omits query strings.
 
@@ -92,6 +92,25 @@ env -i PATH="$PATH" AGENDA_ENV_FILE=data/agenda-test/.env .venv/bin/python app.p
 
 Run this command from the repository root and open **http://localhost:5001**. The test profile uses `data/agenda-test/test.sqlite3` and its own session secret.
 
+## Enable both profiles on one Render service
+
+The public URL opens Simon's login, with a link to Jean-Michel's login at `/jean-michel/login`. Each workspace has its own clients, billing history, archived PDFs, invoice counter, saved calendar connections and session. Simon's existing `APP_USERNAME`, `APP_PASSWORD`, `SECRET_KEY` and `DATABASE_URL` continue to configure the main workspace.
+
+Create a separate persistent database for Jean-Michel. In the Render service's **Environment** settings, add the following variables together, then redeploy the service. Enter secret values directly in Render. [Render environment settings](https://render.com/docs/configure-environment-variables)
+
+- `JEAN_MICHEL_DATABASE_URL` sets the connection string for Jean-Michel's dedicated database. The application rejects a database that is already assigned to Simon.
+- `JEAN_MICHEL_SECRET_KEY` sets a persistent session and calendar encryption key for Jean-Michel. Generate a separate key with `python -c 'import secrets; print(secrets.token_hex(32))'`.
+- `JEAN_MICHEL_APP_PASSWORD` sets Jean-Michel's application password. `JEAN_MICHEL_APP_USERNAME` is optional and defaults to `Jean-Michel Dusserre`.
+
+Set `INVOICE_ISSUER_NAME` and `INVOICE_ISSUER_SIREN` for Simon and `JEAN_MICHEL_INVOICE_ISSUER_NAME` and `JEAN_MICHEL_INVOICE_ISSUER_SIREN` for Jean-Michel. These values appear on newly issued invoices. Each workspace needs both values to issue an invoice when both workspaces are enabled. Use `INVOICE_REGISTRATION_NOTE` and `INVOICE_VAT_NOTE` (with the `JEAN_MICHEL_` prefix for the second workspace) for any applicable wording. Existing PDF archives are kept as issued.
+
+Jean-Michel can connect iCloud from **Réglages**. To enable Google for his workspace, set its OAuth client values as `JEAN_MICHEL_GOOGLE_CLIENT_ID` and `JEAN_MICHEL_GOOGLE_CLIENT_SECRET`. Register the appropriate HTTPS callbacks with Google and save the exact URLs in Render.
+
+- Google Calendar uses `JEAN_MICHEL_GOOGLE_REDIRECT_URI`, with the path `/jean-michel/settings/calendar/google/callback`.
+- Google sign-in uses `JEAN_MICHEL_GOOGLE_SIGN_IN_REDIRECT_URI`, with the path `/jean-michel/login/google/callback`. Set `JEAN_MICHEL_GOOGLE_SIGN_IN_EMAIL` to the authorized Google address.
+
+The second profile is optional. Its database starts empty unless you supply one containing its own data. Moving records from the local SQLite test profile to a hosted database is a separate operation.
+
 ## Find the code you want to change
 
 - [app.py](app.py) owns the Flask routes, sign-in and CSRF checks. [google_sign_in.py](agendatobill/google_sign_in.py) validates Google identities and links the authorized address to the local profile.
@@ -112,6 +131,16 @@ The billing key includes the provider, calendar, and event identity. Recurring l
 For older invoices, the app records a separate automatic link when the old start, end and normalized title identify one occurrence in a complete snapshot of the active calendar. The database retains the existing event keys, invoice numbers, filenames and PDF bytes. When a lesson has a disputed exact match or an unlinked historical PDF may belong to the same student or billing recipient, **Factures** blocks issuance and shows the PDFs to review. An archive with no usable name is also shown for review. A historical billing marker with a disputed match and no PDF stays blocked.
 
 Open the proposed PDFs, then choose **Lier cette facture au cours** or **Confirmer qu’il s’agit d’un autre cours**. A link preserves the original invoice and prevents reissuing. A confirmation marks the displayed invoices as distinct for that occurrence. The lesson then returns to the billing list for normal validation. A renamed or recreated event can still require manual archive comparison if both the provider identity and the available client information have changed.
+
+### Rescheduled and cancelled lessons
+
+After a schedule change, refresh **Factures** to see completed, unbilled lessons in **À facturer** with their current hours. A changed schedule, a postponement or a removed lesson invalidates an older selection. Future lessons enter the queue once they have ended.
+
+**À vérifier** shows differences in the printed lesson date or duration, along with confirmed cancellations and the original PDF. Time changes within the same Paris calendar day do not produce an alert when the printed duration is unchanged. For historical invoices, the app reads the original date and duration from the PDF where possible and labels missing values as unavailable. Archives are available in the document library.
+
+Use **Préparer une correction** to compare the original invoice with the latest calendar data. Choose a fictitious invoice, an unpaid issued invoice or an invoice paid in full or in part. Enter the agreed corrected amount to preview the appropriate replacement or credit. A confirmed cancellation previews a full credit for a real invoice. The preview leaves the PDF archive and numbering untouched. [French public service guidance on invoice corrections](https://entreprendre.service-public.gouv.fr/vosdroits/F23208?lang=fr)
+
+After a complete read, a recently tracked billed occurrence missing from the date query is checked by its provider identifier. The app flags explicit cancellations, excluded recurring instances and confirmed deletions. A failed or partial read, or a gap in the date window, leaves the last confirmed state in place. A lesson that disappeared before it could be tracked still needs manual archive review.
 
 If issuing succeeds and the URSSAF summary update fails, the page displays both the success and a separate warning. Use **Recalculer le récapitulatif URSSAF** in the archives to rebuild the summary from the stored PDFs.
 

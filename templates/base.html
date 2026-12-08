@@ -27,17 +27,17 @@
     {% block content %}{% endblock %}
 
     <div class="nav-bar">
-        <form action="/logout" method="POST" style="margin:0;">
+        <form action="{{ url_for('logout') }}" method="POST" style="margin:0;">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="logout-btn">Déconnexion</button>
         </form>
-        <a href="/" class="nav-item {% if page == 'factures' %}active{% endif %}">
+        <a href="{{ url_for('index') }}" class="nav-item {% if page == 'factures' %}active{% endif %}">
             <span class="nav-icon">🧾</span><span>Factures</span>
         </a>
-        <a href="/agenda" class="nav-item {% if page == 'agenda' %}active{% endif %}">
+        <a href="{{ url_for('agenda') }}" class="nav-item {% if page == 'agenda' %}active{% endif %}">
             <span class="nav-icon">📅</span><span>Agenda</span>
         </a>
-        <a href="/clients" class="nav-item {% if page == 'clients' %}active{% endif %}">
+        <a href="{{ url_for('clients') }}" class="nav-item {% if page == 'clients' %}active{% endif %}">
             <span class="nav-icon">👥</span><span>Clients</span>
         </a>
         <a href="{{ url_for('calendar_settings.index') }}" class="nav-item {% if page == 'settings' %}active{% endif %}">
