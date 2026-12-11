@@ -677,8 +677,10 @@ def prepare_invoice_correction(event_key):
         abort(404)
     original_amount = original_invoice_amount(invoice)
     proposed_amount = None if alert.cancelled else suggested_amount(
-        alert.original, alert.current, alert.current_seconds, original_amount,
+        invoice, alert.original, alert.current_seconds, original_amount,
     )
+    if proposed_amount is None and decision == "yes" and not use_custom_amount:
+        amount_input = ""
     if proposed_amount is not None and not use_custom_amount and not amount_input.strip():
         amount_input = format(proposed_amount, ".2f").replace(".", ",")
     can_confirm = (

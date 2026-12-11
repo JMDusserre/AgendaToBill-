@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -23,7 +24,7 @@ class LessonAlert:
     invoice_number: int | None
     original: InvoiceSchedule
     current: InvoiceSchedule
-    current_seconds: float
+    current_seconds: Decimal
     cancelled: bool
 
 

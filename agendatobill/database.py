@@ -50,6 +50,11 @@ def ensure_invoice_columns():
             connection.execute(text(f"ALTER TABLE invoice_document ADD COLUMN montant {amount_type}"))
         if "event_key" not in names:
             connection.execute(text("ALTER TABLE invoice_document ADD COLUMN event_key VARCHAR(500)"))
+        # PostgreSQL workers can start concurrently during a deployment.
+        if_not_exists = "IF NOT EXISTS " if db.engine.dialect.name == "postgresql" else ""
+        for column in ("hourly_rate", "lesson_duration_seconds"):
+            if column not in names:
+                connection.execute(text(f"ALTER TABLE invoice_document ADD COLUMN {if_not_exists}{column} TEXT"))
         connection.execute(text(
             "CREATE UNIQUE INDEX IF NOT EXISTS ix_invoice_document_invoice_number "
             "ON invoice_document (invoice_number)"

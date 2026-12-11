@@ -5,6 +5,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -102,11 +103,12 @@ def as_utc(dt):
 
 
 def duration_seconds(start, end):
-    return (as_utc(end) - as_utc(start)).total_seconds()
+    elapsed = as_utc(end) - as_utc(start)
+    return Decimal(elapsed.days * 86400 + elapsed.seconds) + Decimal(elapsed.microseconds).scaleb(-6)
 
 
 def duration_hours(start, end):
-    return duration_seconds(start, end) / 3600
+    return float(duration_seconds(start, end)) / 3600
 
 
 def event_status(start, end, now=None):

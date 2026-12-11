@@ -69,6 +69,9 @@ class InvoiceDocument(db.Model):
     invoice_number = db.Column(db.Integer, unique=True, nullable=True)
     montant = db.Column(db.Float, nullable=True)
     event_key = db.Column(db.String(500), nullable=True)
+    # Decimal text preserves billing inputs on both SQLite and PostgreSQL.
+    hourly_rate = db.Column(db.Text, nullable=True)
+    lesson_duration_seconds = db.Column(db.Text, nullable=True)
 
 
 class InvoiceReview(db.Model):

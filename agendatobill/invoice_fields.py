@@ -4,13 +4,14 @@ import re
 import zlib
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from agendatobill.billing import duration_hours, paris_date
 
 
 _DATE = re.compile(r"\(Date du cours : (\d{2}/\d{2}/\d{4})\)\s+Tj\b")
 _DURATION = re.compile(r"\(Durée : (\d+(?:[.,]\d{1,2})?) heure\\\(s\\\)\)\s+Tj\b")
+CENT = Decimal("0.01")
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,14 @@ class InvoiceSchedule:
 
 def printed_duration(hours):
     return f"{hours:.2f}"
+
+
+def round_amount(amount):
+    return amount.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def amount_at_hourly_rate(hourly_rate, seconds):
+    return round_amount(hourly_rate * seconds / 3600)
 
 
 def occurrence_invoice_schedule(event):

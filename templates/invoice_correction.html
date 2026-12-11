@@ -43,7 +43,7 @@
         <div class="form-group">
             {% if proposed_amount is none %}
                 <input type="hidden" name="use_custom_amount" value="1">
-                <p>Vérifie le montant et la durée sur le PDF original, puis saisis le montant corrigé.</p>
+                <p>Les données d’origine ne permettent pas de calculer un montant fiable. Saisis le montant corrigé.</p>
             {% else %}
                 <label class="correction-custom-option">
                     <input type="checkbox" name="use_custom_amount" value="1" {% if use_custom_amount %}checked{% endif %}>

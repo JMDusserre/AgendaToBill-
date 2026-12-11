@@ -329,11 +329,11 @@ class CalendarSourceTests(unittest.TestCase):
             self.assertEqual({row.event_key for row in InvoicedEvent.query.all()}, {first, second})
             self.assertEqual(InvoiceDocument.query.filter(InvoiceDocument.invoice_number.is_not(None)).count(), 2)
 
-    def archive_legacy_invoice(self, *, without_event_key=False):
+    def archive_legacy_invoice(self, *, without_event_key=False, duration=1, amount=40):
         legacy = event_key(self.start, self.end, self.apple_title)
         with self.app.app_context():
             filename = pdf_generator.generate_pdf_invoice(
-                "Camille Martin", paris_date(self.start), 1, 40, start=self.start, end=self.end,
+                "Camille Martin", paris_date(self.start), duration, amount, start=self.start, end=self.end,
                 event_key=None if without_event_key else legacy,
             )
             if not without_event_key:
@@ -487,11 +487,14 @@ class CalendarSourceTests(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
 
-    def open_duration_correction(self):
+    def open_duration_correction(self, *, original_minutes=60, revised_hours=2.5):
+        self.apple_calendar.search.return_value = [apple_resource(
+            apple_event("apple-lesson", self.start, self.start + timedelta(minutes=original_minutes)),
+        )]
         self.connect_apple()
         self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
         original = self.issued_pdfs()
-        self.move_apple_lesson(2.5)
+        self.move_apple_lesson(revised_hours)
         self.client.get("/")
         path = f"/invoices/correction/{self.apple_key}"
         fields = {
@@ -514,23 +517,80 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertEqual(declined.location, "/#issued-lesson-changes")
         self.assertEqual(self.issued_pdfs(), original)
 
-    def test_suggested_correction_uses_the_archived_amount_when_the_pdf_amount_is_unreadable(self):
-        path, _, original = self.open_duration_correction()
+    def test_historical_correction_uses_the_stored_total_when_it_determines_a_single_cent_value(self):
+        path, fields, original = self.open_duration_correction(revised_hours=0.5)
+        with self.app.app_context():
+            db.session.get(InvoiceDocument, fields["invoice_filename"]).hourly_rate = None
+            db.session.commit()
         with mock.patch.object(pdf_generator, "amount_in_pdf_bytes", return_value=None):
-            self.assertRegex(self.client.get("/").text, r"Montant proposé\s*<strong>100,00 €")
+            self.assertRegex(self.client.get("/").text, r"Montant proposé\s*<strong>20,00\s+€")
             form = self.client.get(path).text
             self.assertIn("Montant proposé", form)
-            self.assertIn('value="100,00"', form)
+            self.assertIn('value="20,00"', form)
         self.assertEqual(self.issued_pdfs(), original)
 
-    def test_suggested_correction_uses_exact_elapsed_time_and_falls_back_to_the_pdf_amount(self):
-        path, fields, _ = self.open_duration_correction()
-        with self.app.app_context():
-            db.session.get(InvoiceDocument, fields["invoice_filename"]).montant = None
-            db.session.commit()
-        self.move_apple_lesson(5 / 3)
-        self.assertRegex(self.client.get("/").text, r"Montant proposé\s*<strong>66,67 €")
+    def test_suggested_correction_uses_exact_elapsed_time(self):
+        path, _, _ = self.open_duration_correction(revised_hours=5 / 3)
         self.assertIn('value="66,67"', self.client.get(path).text)
+
+    def test_fifty_minutes_corrected_to_one_hour_uses_the_archived_rate_after_client_rate_changes(self):
+        path, fields, original = self.open_duration_correction(original_minutes=50, revised_hours=1)
+        original_filename = fields["invoice_filename"]
+        self.assertEqual(pdf_generator.amount_in_pdf_bytes(original[original_filename][1]), 33.33)
+        with self.app.app_context():
+            invoice = db.session.get(InvoiceDocument, original_filename)
+            self.assertEqual(invoice.hourly_rate, "40.0")
+            db.session.get(Student, "camille martin").tarif = 95
+            db.session.commit()
+
+        self.assertRegex(self.client.get("/").text, r"Montant proposé\s*<strong>40,00\s+€")
+        form = self.client.get(path).text
+        self.assertIn('value="40,00"', form)
+        self.assertNotIn("40,16", form)
+        fields["corrected_amount"] = "40,16"
+        response = self.post(path, decision="yes", case="unpaid", **fields)
+        self.assertEqual(response.status_code, 302, response.text)
+        with self.app.app_context():
+            correction = db.session.get(InvoiceCorrection, original_filename)
+            replacement = db.session.get(InvoiceDocument, correction.replacement_filename)
+            self.assertEqual(replacement.hourly_rate, "40.0")
+            replacement_filename = replacement.filename
+        pdf = self.client.get(f"/view/{replacement_filename}")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf_generator.amount_in_pdf_bytes(pdf.data), 40.0)
+        self.assertEqual(self.issued_pdfs()[original_filename], original[original_filename])
+
+    def test_historical_fifty_minute_invoice_requires_an_explicit_amount_even_with_exact_duration(self):
+        self.end = self.start + timedelta(minutes=50)
+        self.apple_calendar.search.return_value = [apple_resource(apple_event("apple-lesson", self.start, self.end))]
+        _, filename, _ = self.archive_legacy_invoice(duration=50 / 60, amount=33.33)
+        with self.app.app_context():
+            db.session.get(InvoiceDocument, filename).lesson_duration_seconds = None
+            db.session.commit()
+        original = self.issued_pdfs()
+        self.connect_apple()
+        self.move_apple_lesson(1)
+        self.assertNotIn("Montant proposé", self.client.get("/").text)
+        path = f"/invoices/correction/{self.apple_key}"
+        form = self.client.get(path)
+        self.assertIn("ne permettent pas de calculer un montant fiable", form.text)
+        self.assertIn('name="corrected_amount" type="text" inputmode="decimal" value=""', form.text)
+
+        fields = {"calendar_revision": self.revision(), "invoice_filename": filename, "corrected_amount": "40,16"}
+        rejected = self.post(path, decision="yes", case="unpaid", **fields)
+        self.assertIn("Saisis le montant corrigé", rejected.text)
+        self.assertNotIn('value="40,16"', rejected.text)
+        self.assertEqual(self.issued_pdfs(), original)
+
+        fields["corrected_amount"] = "40,00"
+        confirmed = self.post(path, decision="yes", case="unpaid", use_custom_amount="1", **fields)
+        self.assertEqual(confirmed.status_code, 302, confirmed.text)
+        with self.app.app_context():
+            correction = db.session.get(InvoiceCorrection, filename)
+            replacement = db.session.get(InvoiceDocument, correction.replacement_filename)
+            self.assertIsNone(replacement.hourly_rate)
+            self.assertEqual(pdf_generator.amount_in_pdf_bytes(replacement.content), 40.0)
+        self.assertEqual(self.issued_pdfs()[filename], original[filename])
 
     def test_confirming_a_duration_correction_issues_one_replacement(self):
         cell = FPDF.cell

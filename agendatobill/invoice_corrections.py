@@ -3,12 +3,28 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 
 from agendatobill import pdf_generator
-from agendatobill.billing import CALENDAR_CHANGED, duration_seconds, paris_date, parse_billing_event
+from agendatobill.billing import (
+    CALENDAR_CHANGED,
+    duration_hours,
+    duration_seconds,
+    event_key as legacy_event_key,
+    paris_date,
+    parse_billing_event,
+    parse_event_line,
+)
 from agendatobill.calendar_sync import CalendarError
-from agendatobill.invoice_fields import archived_invoice_schedule, occurrence_invoice_schedule, pdf_plain_text
+from agendatobill.invoice_fields import (
+    CENT,
+    amount_at_hourly_rate,
+    archived_invoice_schedule,
+    occurrence_invoice_schedule,
+    pdf_plain_text,
+    printed_duration,
+    round_amount,
+)
 from agendatobill.issued_lessons import record_corrected_lesson
 from agendatobill.models import InvoiceCorrection, InvoiceDocument, IssuedLesson, db, load_agenda_events
 
@@ -16,7 +32,6 @@ _AMOUNT = re.compile(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?")
 _PDF_LINE = re.compile(r"\(((?:[^\\()\r\n]|\\[^\r\n])*)\)\s+Tj\b")
 _PDF_CREATION = re.compile(r"/CreationDate\s*\((D:[^()]+)\)")
 _UNREADABLE_INVOICE = "Certaines mentions de la facture d’origine restent à vérifier avant d’émettre une correction."
-_CENT = Decimal("0.01")
 CORRECTION_CASES = {
     "test": "Facture fictive",
     "unpaid": "Facture émise et impayée",
@@ -47,35 +62,78 @@ def original_invoice_amount(invoice):
         if value is not None:
             amount = Decimal(str(value))
             if amount.is_finite() and amount >= 0:
-                return amount.quantize(_CENT, rounding=ROUND_HALF_UP)
+                return round_amount(amount)
     return None
 
 
-def suggested_amount(original, current, current_seconds, original_amount):
-    if original_amount is None or not original.duration:
+def _archived_decimal(value):
+    if value is None:
         return None
-    original_hours = Decimal(original.duration)
-    if original_hours <= 0 or current_seconds <= 0:
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
         return None
-    if current.duration == original.duration:
+    return number if number.is_finite() and number >= 0 else None
+
+
+def _original_seconds(invoice, original):
+    seconds = _archived_decimal(invoice.lesson_duration_seconds)
+    if seconds is not None:
+        return seconds
+    # Older timestamp keys preserve the original interval. Stable keys and filenames do not.
+    key = invoice.event_key or ""
+    if "|" not in key:
+        return None
+    try:
+        start, end, title = parse_event_line(key)
+    except ValueError:
+        return None
+    if (
+        legacy_event_key(start, end, title) != key
+        or paris_date(start) != original.date
+        or printed_duration(duration_hours(start, end)) != original.duration
+    ):
+        return None
+    return duration_seconds(start, end)
+
+
+def suggested_amount(invoice, original, current_seconds, original_amount):
+    """Use the billed rate, or require the historical data to imply a single cent value."""
+    if current_seconds <= 0:
+        return None
+    hourly_rate = _archived_decimal(invoice.hourly_rate)
+    if hourly_rate is not None:
+        return amount_at_hourly_rate(hourly_rate, current_seconds)
+
+    original_seconds = _original_seconds(invoice, original)
+    if original_amount is None or original_seconds is None or original_seconds <= 0:
+        return None
+    if original_seconds == current_seconds:
         return original_amount
-    new_hours = Decimal(str(current_seconds)) / 3600
-    proportion = original_amount * new_hours / original_hours
-    return proportion.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+    # A total printed to cents may represent any amount within half a cent of that value.
+    # Include both endpoints to cover rounding ties in older invoices conservatively.
+    half_cent = CENT / 2
+    lower = round_amount(max(Decimal(0), original_amount - half_cent) * current_seconds / original_seconds)
+    upper = round_amount((original_amount + half_cent) * current_seconds / original_seconds)
+    return lower if lower == upper else None
 
 
 def suggested_amounts(alerts):
-    eligible = [alert for alert in alerts if not alert.cancelled and alert.original.duration]
+    eligible = [alert for alert in alerts if not alert.cancelled]
     if not eligible:
         return {}
     filenames = {alert.filename for alert in eligible}
     invoices = InvoiceDocument.query.filter(InvoiceDocument.filename.in_(filenames))
-    original_amounts = {invoice.filename: original_invoice_amount(invoice) for invoice in invoices}
-    return {
-        alert.event_key: suggested_amount(alert.original, alert.current, alert.current_seconds,
-                                          original_amounts.get(alert.filename))
-        for alert in eligible
-    }
+    by_filename = {invoice.filename: invoice for invoice in invoices}
+    amounts = {}
+    for alert in eligible:
+        invoice = by_filename.get(alert.filename)
+        if invoice is not None:
+            amounts[alert.event_key] = suggested_amount(
+                invoice, alert.original, alert.current_seconds, original_invoice_amount(invoice),
+            )
+    return amounts
 
 
 def lesson_available_for_correction(event_key):
@@ -169,10 +227,12 @@ def issue_correction(event_key, filename, case, *, custom_amount=None):
 
     original_amount = original_invoice_amount(invoice)
     amount = custom_amount
+    hourly_rate = None
     if amount is None:
-        amount = suggested_amount(original, current, duration_seconds(event.start, event.end), original_amount)
+        amount = suggested_amount(invoice, original, duration_seconds(event.start, event.end), original_amount)
         if amount is None:
-            raise ValueError("Aucun montant automatique n’est disponible. Saisis le montant corrigé.")
+            raise ValueError("Les données d’origine ne permettent pas de calculer un montant fiable. Saisis le montant corrigé.")
+        hourly_rate = _archived_decimal(invoice.hourly_rate)
 
     student, recipient, address, reference = _original_invoice_details(invoice)
     credit = None
@@ -189,7 +249,7 @@ def issue_correction(event_key, filename, case, *, custom_amount=None):
         reference = f"Annule et remplace la {reference}"
     replacement = pdf_generator.generate_pdf_invoice(
         student, current.date, Decimal(current.duration), amount, recipient, address,
-        event.start, event.end, event_key, reference=reference, replacement=case == "unpaid",
+        event.start, event.end, event_key, reference=reference, replacement=case == "unpaid", hourly_rate=hourly_rate,
     )
     db.session.flush()
     db.session.add(InvoiceCorrection(original_filename=filename, replacement_filename=replacement, credit_filename=credit))

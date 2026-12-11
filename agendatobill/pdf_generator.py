@@ -3,6 +3,7 @@
 import os
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from fpdf import FPDF
 from flask import current_app
@@ -14,6 +15,7 @@ from agendatobill.billing import (
     PARIS,
     display_name,
     duration_hours,
+    duration_seconds,
     event_status,
     invoice_basename,
     match_invoice_client,
@@ -180,7 +182,7 @@ def invoice_issuer():
 
 
 def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", adresse="", start=None, end=None,
-                         event_key=None, *, reference=None, replacement=False, credit=False):
+                         event_key=None, *, reference=None, replacement=False, credit=False, hourly_rate=None):
     issuer_name, issuer_siren, registration_note, vat_note = invoice_issuer()
     number = next_invoice_number()
     issued_at = datetime.now(timezone.utc)
@@ -238,8 +240,10 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
     if not credit:
         pdf.cell(200, 6, txt=pdf_text("Paiement à réception par virement bancaire ou espèces."), ln=True)
 
+    lesson_seconds = None
     if start is not None and end is not None:
         filename = invoice_basename(client_name, start, end)
+        lesson_seconds = duration_seconds(start, end)
     else:
         safe_name = client_name.replace(" ", "_").replace("/", "-")
         safe_date = date_str.replace("/", "-")
@@ -257,6 +261,8 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
         invoice_number=number,
         montant=float(montant),
         event_key=event_key,
+        hourly_rate=str(hourly_rate) if hourly_rate is not None else None,
+        lesson_duration_seconds=str(lesson_seconds) if lesson_seconds is not None else None,
     ))
     return filename
 
@@ -414,6 +420,7 @@ def process_events(selected_keys, *, calendar_revision=None):
                 start,
                 end,
                 key,
+                hourly_rate=Decimal(str(student.tarif)),
             )
             # Insert the PDF before its schedule record, then commit both with the billed marker.
             db.session.flush()
