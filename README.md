@@ -111,6 +111,40 @@ Jean-Michel can connect iCloud from **Réglages**. To enable Google for his work
 
 The second profile is optional. Its database starts empty unless you supply one containing its own data. Moving records from the local SQLite test profile to a hosted database is a separate operation.
 
+### Reset Jean-Michel’s workspace
+
+Run the command from the repository root with the project virtual environment active. It reads `JEAN_MICHEL_DATABASE_URL` from the process environment. The database must already contain the `jean-michel` ownership marker. In Bash or Zsh, enter the URL without putting it in your shell history.
+
+```sh
+printf 'Jean-Michel database URL: '
+IFS= read -rs JEAN_MICHEL_DATABASE_URL
+printf '\n'
+export JEAN_MICHEL_DATABASE_URL
+python scripts/reset_jean_michel.py
+```
+
+The preview displays the target project and row counts. Before applying the reset, stop processes that can write to this workspace and back up the intended database. For Supabase, take the host, port, user and database name from **Connect** in Jean-Michel’s project. Use the direct connection or the session pooler on an IPv4-only network. Use a `pg_dump` client at least as recent as the server and enter the database password at its prompt. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres) · [PostgreSQL backup documentation](https://www.postgresql.org/docs/current/app-pgdump.html)
+
+```sh
+umask 077
+mkdir -p data
+backup_dir=$(mktemp -d data/jean-michel-backup.XXXXXX)
+PGSSLMODE=require pg_dump --host YOUR_HOST --port YOUR_PORT --username YOUR_USER \
+  --dbname YOUR_DATABASE --password --format=custom --file "$backup_dir/before-reset.dump"
+pg_restore --list "$backup_dir/before-reset.dump"
+```
+
+For SQLite, open the target file with `sqlite3` and use `.backup` to copy it to a new file under `data/`. Keep backups private because they contain workspace data. [SQLite backup command](https://www.sqlite.org/cli.html)
+
+Once you have checked the backup and the preview shows the intended project, apply the reset and type `JEAN-MICHEL` at the confirmation prompt.
+
+```sh
+python scripts/reset_jean_michel.py --apply
+unset JEAN_MICHEL_DATABASE_URL
+```
+
+The reset removes clients, PDF archives, billing history, the invoice counter, calendar connections, and the workspace cache in one transaction. The schema and ownership marker are preserved. Restart the application to initialize an empty calendar state, then reconnect the agenda if needed. The next invoice starts at the configured initial number.
+
 ## Find the code you want to change
 
 - [app.py](app.py) owns the Flask routes, sign-in and CSRF checks. [google_sign_in.py](agendatobill/google_sign_in.py) validates Google identities and links the authorized address to the local profile.
