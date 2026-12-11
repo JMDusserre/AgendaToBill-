@@ -238,7 +238,8 @@ class BillingTests(unittest.TestCase):
                 login = webapp.app.test_client().get("/login")
                 for response in (invoices, agenda, clients, login):
                     self.assertEqual(response.status_code, 200)
-                self.assertIn("Valider la sélection et Générer les factures", invoices.get_data(as_text=True))
+                self.assertIn("Aucun cours sélectionné", invoices.get_data(as_text=True))
+                self.assertRegex(invoices.get_data(as_text=True), r'<button id="issue-invoices"[^>]+\bdisabled>')
                 self.assertIn(b'name="event_ids"', invoices.data)
                 self.assertIn(b"disabled", invoices.data)
                 self.assertIn("Associer ou créer un client", invoices.get_data(as_text=True))

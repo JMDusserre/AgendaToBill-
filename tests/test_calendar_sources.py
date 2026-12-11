@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from caldav.lib.error import NotFoundError
 from fpdf import FPDF
@@ -423,16 +423,15 @@ class CalendarSourceTests(unittest.TestCase):
         elif updated_times:
             self.assertIn("À vérifier", page)
             self.assertNotIn("Annulé après facturation", page)
-            self.assertIn("Date ou durée modifiée", page)
-            self.assertIn("Ouvrir le PDF n° 1", page)
-            self.assertIn(paris_date(updated_times[0]), page)
-            self.assertIn(paris_date(self.start), page)
-            self.assertIn("1,00 h", page)
-            self.assertIn("2,00 h" if change == "longer" else "1,00 h", page)
+            self.assertIn("Ouvrir le PDF d’origine n° 1", page)
+            if change == "longer":
+                self.assertRegex(page, r"Durée 1,00\s+h → 2,00\s+h")
+            else:
+                self.assertIn(f"Date {paris_date(self.start)} → {paris_date(updated_times[0])}", page)
         else:
             self.assertIn("À vérifier", page)
             self.assertIn("Annulé après facturation", page)
-            self.assertNotIn("Agenda synchronisé", page)
+            self.assertNotIn("Montant proposé", page)
 
         self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
         self.assertEqual(self.issued_pdfs(), original)
@@ -646,6 +645,31 @@ class CalendarSourceTests(unittest.TestCase):
         corrected_pdf = next(content for number, content in self.issued_pdfs().values() if number == 2)
         self.assertEqual(pdf_generator.amount_in_pdf_bytes(corrected_pdf), 95.50)
 
+    def test_issued_invoice_shows_the_archived_client_date_number_and_total(self):
+        with self.app.app_context():
+            db.session.get(Student, "camille martin").parent = "Émilie Martin (parent)"
+            db.session.commit()
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        filename = next(iter(self.issued_pdfs()))
+        with self.app.app_context():
+            invoice = db.session.get(InvoiceDocument, filename)
+            issue_date = paris_date(invoice.created_at.replace(tzinfo=timezone.utc))
+            db.session.get(Student, "camille martin").parent = "Nouveau destinataire"
+            db.session.get(Student, "camille martin").tarif = 95
+            db.session.commit()
+
+        page = self.client.get("/", query_string={"search": "Émilie Martin"}).text
+        self.assertIn("Factures émises", page)
+        href = "/view/" + quote(filename, safe="()")
+        self.assertIn(f'href="{href}"', page)
+        self.assertEqual(self.client.get(href).status_code, 200)
+        self.assertIn("Facture n° 1", page)
+        self.assertIn("Émilie Martin (parent)", page)
+        self.assertIn(f"Émise le {issue_date}", page)
+        self.assertIn("40,00\N{NO-BREAK SPACE}€", page)
+        self.assertNotIn("Nouveau destinataire", page)
+
     def test_confirming_a_paid_duration_correction_issues_credit_and_new_invoice(self):
         path, fields, original = self.open_duration_correction()
         fields.pop("corrected_amount")
@@ -842,7 +866,7 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertIn("sélection est périmée", page)
         self.assertIn("Ouvrir la facture existante", page)
         if hours == 2:
-            self.assertIn("Ouvrir le PDF n° 1", page)
+            self.assertIn("Ouvrir le PDF d’origine n° 1", page)
         else:
             self.assertNotIn("À vérifier", page)
         self.assertNotIn('name="event_ids"', page)
@@ -902,7 +926,7 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertIn("Ouvrir la facture existante", page)
         if hours == 2:
             self.assertIn("À vérifier", page)
-            self.assertIn("Facture d’origine", page)
+            self.assertRegex(page, r"Durée 1,00\s+h → 2,00\s+h")
         else:
             self.assertNotIn("À vérifier", page)
         self.client.get("/")
@@ -940,7 +964,7 @@ class CalendarSourceTests(unittest.TestCase):
         page = self.client.get(linked.location).get_data(as_text=True)
         self.assertIn("Données d’origine incomplètes", page)
         self.assertIn("Durée indisponible", page)
-        self.assertIn("Ouvrir le PDF n° 1", page)
+        self.assertIn("Ouvrir le PDF d’origine n° 1", page)
         self.assertNotIn(f'name="event_ids" value="{self.apple_key}"', page)
 
         with self.app.app_context():

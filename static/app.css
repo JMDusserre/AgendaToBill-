@@ -96,6 +96,17 @@ th, td {
     margin-top: 10px;
 }
 
+.invoice-selection-summary {
+    margin: 0 0 8px;
+    font-weight: 600;
+}
+
+#issue-invoices:disabled {
+    background: #e5e5ea;
+    color: #636366;
+    cursor: not-allowed;
+}
+
 .success {
     background: #d4edda;
     color: #155724;
@@ -168,6 +179,7 @@ input[type="text"], input[type="number"], input[type="email"], input[type="searc
 
 .search-bar input {
     flex: 1;
+    min-width: 0;
     padding: 10px;
     border: 1px solid #c7c7cc;
     border-radius: 8px;
@@ -259,6 +271,81 @@ input[type="text"], input[type="number"], input[type="email"], input[type="searc
     flex: 1;
     word-break: break-all;
     margin-right: 10px;
+}
+
+.invoice-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+.invoice-list > li {
+    padding: 12px 0;
+}
+
+.invoice-list > li + li {
+    border-top: 1px solid #e5e5ea;
+}
+
+.invoice-review-item,
+.invoice-review-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+}
+
+.invoice-review-description {
+    flex: 1 1 26rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.invoice-change-summary,
+.issued-invoice-details p {
+    margin: 4px 0 0;
+}
+
+.invoice-meta {
+    color: #636366;
+    font-size: 14px;
+}
+
+.invoice-review-actions a,
+.issued-invoice-details a {
+    color: #0056b3;
+}
+
+.invoice-review-actions .btn-edit {
+    color: #1c1c1e;
+    text-decoration: none;
+}
+
+#issued-lesson-changes,
+#issued-invoices {
+    margin-top: 0;
+}
+
+.issued-invoice-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+    overflow-wrap: anywhere;
+}
+
+.issued-invoice-title {
+    font-weight: 700;
+}
+
+.issued-invoice-aside {
+    max-width: 8rem;
+    text-align: right;
+}
+
+.invoice-related {
+    display: block;
+    margin-top: 6px;
+    font-size: 14px;
 }
 
 details {

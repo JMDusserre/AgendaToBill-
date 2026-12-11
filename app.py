@@ -65,6 +65,7 @@ from agendatobill.invoice_corrections import (
     suggested_amount,
     suggested_amounts,
 )
+from agendatobill.invoice_fields import archived_invoice_header
 from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
 from agendatobill.issued_lessons import lesson_alerts, record_linked_lesson
 from agendatobill.models import (
@@ -178,10 +179,10 @@ def get_preview_data(student_db):
     invoiced = invoiced_keys()
     preview_data = []
     warnings = []
-    total_global = 0.0
+    total_cents = 0
     raw_events = cache_text(RAW_EVENTS_KEY)
     if raw_events is None:
-        return [], "0.00", ["Aucun événement synchronisé."]
+        return [], 0, ["Aucun événement synchronisé."]
     history = InvoiceHistory()
     lines = raw_events.strip().split("\n")
 
@@ -207,12 +208,16 @@ def get_preview_data(student_db):
         candidates = history.candidates(event, student_key, client.get("parent"))
         missing_archive = history.missing_archive(key)
         review_required = bool(candidates) or missing_archive
-        billable = rate is not None and not review_required
+        calculated_amount = duration * rate if rate is not None and not review_required else None
+        billable = calculated_amount is not None and math.isfinite(calculated_amount)
         if student_key is not None and rate is None:
             note = f"Tarif manquant pour {student_key}."
-        montant = duration * rate if billable else None
-        if montant is not None:
-            total_global += montant
+        elif calculated_amount is not None and not billable:
+            note = f"Montant non calculable pour {student_key}."
+        amount = f"{calculated_amount:.2f}" if billable else None
+        amount_cents = int(Decimal(amount) * 100) if amount is not None else None
+        if amount_cents is not None:
+            total_cents += amount_cents
         preview_data.append({
             "occurrence": event,
             "event_key": key,
@@ -230,10 +235,11 @@ def get_preview_data(student_db):
             "nom": display_name(student_key) if student_key is not None else raw_name,
             "duree": f"{duration:.2f}",
             "rate": f"{rate:.2f}" if billable else None,
-            "montant": f"{montant:.2f}" if montant is not None else "—",
+            "montant": amount if amount is not None else "—",
+            "amount_cents": amount_cents,
             "note": note,
         })
-    return preview_data, f"{total_global:.2f}", unique_notes(warnings)
+    return preview_data, total_cents, unique_notes(warnings)
 
 
 FRENCH_MONTHS = [
@@ -251,58 +257,51 @@ def month_label(moment):
 
 def list_archives_with_info(search_query=""):
     documents = InvoiceDocument.query.order_by(InvoiceDocument.created_at.desc()).all()
-    if search_query:
-        documents = [doc for doc in documents if search_query in doc.filename.lower()]
-
-    students = students_map()
     corrections = {}
+    invoice_kinds = {}
     issued_corrections = InvoiceCorrection.query.all()
     for correction in issued_corrections:
-        corrections[correction.replacement_filename] = (
-            "Nouvelle facture" if correction.credit_filename else "Facture rectificative", correction.original_filename,
-        )
+        kind = "Nouvelle facture" if correction.credit_filename else "Facture rectificative"
+        invoice_kinds[correction.replacement_filename] = kind
+        corrections[correction.replacement_filename] = ("Voir la facture d’origine", correction.original_filename)
         if correction.credit_filename:
-            corrections[correction.credit_filename] = ("Avoir intégral", correction.original_filename)
+            invoice_kinds[correction.credit_filename] = "Avoir intégral"
+            corrections[correction.credit_filename] = ("Voir la facture d’origine", correction.original_filename)
     for correction in issued_corrections:
-        label = "Créditée" if correction.credit_filename else "Remplacée"
+        label = "Créditée · Voir la nouvelle facture" if correction.credit_filename else "Remplacée · Voir la rectificative"
         corrections[correction.original_filename] = (label, correction.replacement_filename)
-    groups = []
     by_month = {}
+    other_documents = []
 
     for document in documents:
         filename = document.filename
-        if filename.endswith(".pdf"):
-            label = month_label(pdf_generator.course_moment(filename, document.created_at))
-        else:
-            label = month_label(document.created_at)
-        if label not in by_month:
-            group = {"month": label, "files": []}
-            by_month[label] = group
-            groups.append(group)
+        if not filename.lower().endswith(".pdf"):
+            label = "Récapitulatif URSSAF" if filename == pdf_generator.RECAP_FILENAME else filename
+            if not search_query or search_query in filename.lower() or search_query in label.lower():
+                other_documents.append({"filename": filename, "label": label})
+            continue
 
-        student_display = ""
-        if filename.endswith(".txt"):
-            student_display = "URSSAF"
-        else:
-            for nom, data in students.items():
-                parent = data.get("parent", "").strip()
-                student_name = nom.title()
-                client_name = parent if parent else student_name
-                if file_matches_person(filename, client_name):
-                    student_display = student_name
-                    break
-
-        by_month[label]["files"].append({
+        header = archived_invoice_header(document.content, document.invoice_number)
+        number_label = f"n° {header.number}" if header.number else ""
+        search_fields = (filename, header.client or "", header.issue_date or "", number_label)
+        if search_query and not any(search_query in field.lower() for field in search_fields):
+            continue
+        month = month_label(pdf_generator.course_moment(filename, document.created_at))
+        group = by_month.setdefault(month, {"month": month, "files": []})
+        amount = original_invoice_amount(document)
+        group["files"].append({
             "filename": filename,
-            "student": student_display,
+            "header": header,
+            "kind": invoice_kinds.get(filename, "Facture"),
+            "amount_cents": int(amount * 100) if amount is not None else None,
             "correction": corrections.get(filename),
         })
 
     totals = urssaf_totals()
-    for group in groups:
+    for group in by_month.values():
         group["urssaf"] = f"{totals.get(group['month'], 0.0):.2f}"
 
-    return groups
+    return list(by_month.values()), other_documents
 
 
 def login():
@@ -385,18 +384,20 @@ def index():
     student_db = {}
     if sync.revision == connection.revision and active_provider(connection):
         student_db = students_map()
-        preview_data, total, warnings = get_preview_data(student_db)
+        preview_data, pending_cents, warnings = get_preview_data(student_db)
     else:
-        preview_data, total, warnings = [], "0.00", []
+        preview_data, pending_cents, warnings = [], 0, []
     alerts = lesson_alerts()
+    archives, other_documents = list_archives_with_info(search_query)
     return render_template(
         "invoices.html",
         page="factures",
         preview_data=preview_data,
         lesson_alerts=alerts,
         correction_amounts=suggested_amounts(alerts),
-        total=total,
-        archives=list_archives_with_info(search_query),
+        pending_cents=pending_cents,
+        archives=archives,
+        other_documents=other_documents,
         search_query=search_query,
         calendar_revision=connection.revision,
         students=student_db,

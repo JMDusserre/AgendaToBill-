@@ -22,7 +22,7 @@ from agendatobill.billing import (
     paris_date,
     parse_billing_event,
 )
-from agendatobill.invoice_fields import pdf_plain_text, printed_duration
+from agendatobill.invoice_fields import INVOICE_NUMBER_LABEL, pdf_plain_text, printed_duration
 from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
 from agendatobill.issued_lessons import record_issued_lesson
 from agendatobill.models import (
@@ -51,7 +51,6 @@ FRENCH_MONTHS = [
 _AMOUNT_IN_PDF = re.compile(r"Montant total[^:\r\n]{0,30}:\s*([0-9]+[.,][0-9]{2})\s+EUR\b")
 _COURSE_STAMP = re.compile(r"(\d{2})-(\d{2})-(\d{4})(?:_(\d{4}))?")
 _NUMBER_SUFFIX = re.compile(r"_n([0-9]+)(?:_[0-9]+)?\.pdf\Z", re.IGNORECASE)
-INVOICE_NUMBER_LABEL = re.compile(r"\((?:Facture|Avoir) n° ([0-9]+)\)\s+Tj\b")
 
 
 class InvoiceNumberingError(Exception):

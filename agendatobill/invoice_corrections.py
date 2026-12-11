@@ -2,7 +2,6 @@
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from agendatobill import pdf_generator
@@ -18,9 +17,12 @@ from agendatobill.billing import (
 from agendatobill.calendar_sync import CalendarError
 from agendatobill.invoice_fields import (
     CENT,
+    INVOICE_NUMBER_LABEL,
     amount_at_hourly_rate,
     archived_invoice_schedule,
+    invoice_issue_date,
     occurrence_invoice_schedule,
+    pdf_lines,
     pdf_plain_text,
     printed_duration,
     round_amount,
@@ -29,8 +31,6 @@ from agendatobill.issued_lessons import record_corrected_lesson
 from agendatobill.models import InvoiceCorrection, InvoiceDocument, IssuedLesson, db, load_agenda_events
 
 _AMOUNT = re.compile(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?")
-_PDF_LINE = re.compile(r"\(((?:[^\\()\r\n]|\\[^\r\n])*)\)\s+Tj\b")
-_PDF_CREATION = re.compile(r"/CreationDate\s*\((D:[^()]+)\)")
 _UNREADABLE_INVOICE = "Certaines mentions de la facture d’origine restent à vérifier avant d’émettre une correction."
 CORRECTION_CASES = {
     "test": "Facture fictive",
@@ -160,7 +160,7 @@ def correction_steps(case, *, cancelled, original_amount, corrected_amount):
 def _original_invoice_details(invoice):
     """Recover the original addressee and reference from an AgendaToBill PDF."""
     text = pdf_plain_text(invoice.content)
-    lines = [re.sub(r"\\([\\()])", r"\1", line) for line in _PDF_LINE.findall(text)]
+    lines = pdf_lines(text)
 
     def field(prefix):
         values = {line.removeprefix(prefix).strip() for line in lines if line.startswith(prefix)}
@@ -181,7 +181,7 @@ def _original_invoice_details(invoice):
                 addresses.add(following[0])
 
     number = invoice.invoice_number
-    printed = set(pdf_generator.INVOICE_NUMBER_LABEL.findall(text))
+    printed = set(INVOICE_NUMBER_LABEL.findall(text))
     printed_number = next(iter(printed)) if len(printed) == 1 else ""
     if not all((student, recipient, sender, number)) or len(addresses) != 1 or printed_number.lstrip("0") != str(number):
         raise ValueError(_UNREADABLE_INVOICE)
@@ -189,19 +189,9 @@ def _original_invoice_details(invoice):
     if "".join(sender.split()) != "".join(current_siren.split()):
         raise ValueError("Le SIREN de la facture d’origine diffère de celui de cet espace. Vérifie le prestataire.")
 
-    issue_date = field("Date d'émission : ")
-    try:
-        if issue_date:
-            datetime.strptime(issue_date, "%d/%m/%Y")
-        else:
-            # Older native PDFs recorded the issue date only in their metadata.
-            timestamps = set(_PDF_CREATION.findall(text))
-            if len(timestamps) != 1:
-                raise ValueError
-            stamp = next(iter(timestamps)).replace("'", "")
-            issue_date = paris_date(datetime.strptime(stamp, "D:%Y%m%d%H%M%S%z"))
-    except ValueError:
-        raise ValueError(_UNREADABLE_INVOICE) from None
+    issue_date = invoice_issue_date(text, lines)
+    if issue_date is None:
+        raise ValueError(_UNREADABLE_INVOICE)
 
     return student, recipient, next(iter(addresses)), f"facture n° {printed_number} du {issue_date}"
 

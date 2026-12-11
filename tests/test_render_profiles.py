@@ -198,7 +198,7 @@ class RenderProfileTests(unittest.TestCase):
         self.assertIn(f'href="{prefix}/view/{filename}"', page)
         self.assertIn(f'action="{prefix}/refresh_recap"', page)
         self.assertIn("À vérifier", page)
-        self.assertIn("Ouvrir le PDF n° 1", page)
+        self.assertIn("Ouvrir le PDF d’origine n° 1", page)
         correction_path = f"{prefix}/invoices/correction/{self.key}"
         self.assertIn(f'href="{correction_path}"', page)
         preview = self.post(correction_path, page=correction_path, case="unpaid", corrected_amount="52").get_data(as_text=True)
