@@ -507,6 +507,7 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertIn("Nouvelle durée", response.text)
         self.assertRegex(response.text, r"2,5\s+heures")
         self.assertIn('value="100,00"', response.text)
+        self.assertIn("Saisir un autre montant", response.text)
         self.assertIn('name="decision" value="yes"', response.text)
         self.assertIn('name="decision" value="no"', response.text)
         declined = self.post(path, decision="no", **fields)
@@ -547,6 +548,8 @@ class CalendarSourceTests(unittest.TestCase):
             client.parent = "Autre destinataire"
             client.tarif = 90
             db.session.commit()
+        # A stale or autofilled field may still contain the original total.
+        fields["corrected_amount"] = "40,00"
         response = self.post(path, decision="yes", case="unpaid", **fields)
         self.assertEqual(response.status_code, 302, response.text)
         page = self.client.get(response.location).text
@@ -558,6 +561,8 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertEqual(pdfs[original_name], original[original_name])
         amended_name = next(name for name in pdfs if name != original_name)
         number, document = pdfs[amended_name]
+        self.assertIn(f'href="/view/{amended_name}">Ouvrir la facture mise à jour', page)
+        self.assertEqual(self.client.get(f"/view/{amended_name}").data, document)
         self.assertEqual(number, 2)
         self.assertEqual(archived_invoice_schedule(document).duration, "2.50")
         self.assertIn("Annule et remplace la facture n° 1 du", pdf_plain_text(document))
@@ -568,8 +573,22 @@ class CalendarSourceTests(unittest.TestCase):
         self.post("/delete_file", filename=original_name)
         self.assertEqual(self.issued_pdfs(), pdfs)
 
+    def test_confirming_a_custom_amount_requires_an_explicit_choice(self):
+        path, fields, original = self.open_duration_correction()
+        fields["corrected_amount"] = ""
+        rejected = self.post(path, decision="yes", case="unpaid", use_custom_amount="1", **fields)
+        self.assertIn("Saisis le montant corrigé avant de valider", rejected.text)
+        self.assertEqual(self.issued_pdfs(), original)
+
+        fields["corrected_amount"] = "95,50"
+        response = self.post(path, decision="yes", case="unpaid", use_custom_amount="1", **fields)
+        self.assertEqual(response.status_code, 302)
+        corrected_pdf = next(content for number, content in self.issued_pdfs().values() if number == 2)
+        self.assertEqual(pdf_generator.amount_in_pdf_bytes(corrected_pdf), 95.50)
+
     def test_confirming_a_paid_duration_correction_issues_credit_and_new_invoice(self):
         path, fields, original = self.open_duration_correction()
+        fields.pop("corrected_amount")
         response = self.post(path, decision="yes", case="paid", **fields)
         self.assertEqual(response.status_code, 302, response.text)
         page = self.client.get(response.location).text
@@ -585,6 +604,8 @@ class CalendarSourceTests(unittest.TestCase):
             self.assertIn("Avoir intégral sur la facture n° 1 du", pdf_plain_text(credit.content))
             self.assertIn("Suite à l'avoir n° 2 sur la facture n° 1 du", pdf_plain_text(replacement.content))
             self.assertEqual((credit.montant, replacement.montant), (40.0, 100.0))
+            self.assertEqual(pdf_generator.amount_in_pdf_bytes(credit.content), 40.0)
+            self.assertEqual(pdf_generator.amount_in_pdf_bytes(replacement.content), 100.0)
             self.assertIn(b"TOTAL FACTURE : 100.00 EUR", recap.content)
         self.assertEqual(self.issued_pdfs()[fields["invoice_filename"]], original[fields["invoice_filename"]])
 

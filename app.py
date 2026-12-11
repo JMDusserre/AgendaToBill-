@@ -617,12 +617,14 @@ def flash_existing_invoice(keys):
         flash(invoice.filename, "existing_invoice")
 
 
-def confirm_invoice_correction(event_key, case, amount_input):
+def confirm_invoice_correction(event_key, case, amount_input, use_custom_amount):
     if case not in ("unpaid", "paid"):
         raise ValueError("Indique si la facture a déjà été réglée.")
-    amount = parse_corrected_amount(amount_input)
-    if amount is None:
-        raise ValueError("Vérifie le montant corrigé avant de valider.")
+    custom_amount = None
+    if use_custom_amount:
+        custom_amount = parse_corrected_amount(amount_input)
+        if custom_amount is None:
+            raise ValueError("Saisis le montant corrigé avant de valider.")
 
     revision = request.form.get("calendar_revision")
     if revision != current_connection().revision:
@@ -633,7 +635,7 @@ def confirm_invoice_correction(event_key, case, amount_input):
     if not lock_calendar_revision(revision):
         raise CalendarError(CALENDAR_CHANGED)
 
-    filename = issue_correction(event_key, request.form.get("invoice_filename"), case, amount)
+    filename = issue_correction(event_key, request.form.get("invoice_filename"), case, custom_amount=custom_amount)
     db.session.commit()
     return filename
 
@@ -642,12 +644,13 @@ def prepare_invoice_correction(event_key):
     case = request.form.get("case", "")
     decision = request.form.get("decision", "")
     amount_input = request.form.get("corrected_amount", "")
+    use_custom_amount = request.form.get("use_custom_amount") == "1"
     error = None
     if decision == "no":
         return redirect(url_for("index", _anchor="issued-lesson-changes"))
     if decision == "yes":
         try:
-            filename = confirm_invoice_correction(event_key, case, amount_input)
+            filename = confirm_invoice_correction(event_key, case, amount_input, use_custom_amount)
         except CalendarError as exc:
             db.session.rollback()
             flash(str(exc), "warning")
@@ -673,8 +676,10 @@ def prepare_invoice_correction(event_key):
     if invoice is None:
         abort(404)
     original_amount = original_invoice_amount(invoice)
-    proposed_amount = None if alert.cancelled else suggested_amount(alert, original_amount)
-    if proposed_amount is not None and not amount_input.strip():
+    proposed_amount = None if alert.cancelled else suggested_amount(
+        alert.original, alert.current, alert.current_seconds, original_amount,
+    )
+    if proposed_amount is not None and not use_custom_amount and not amount_input.strip():
         amount_input = format(proposed_amount, ".2f").replace(".", ",")
     can_confirm = (
         not alert.cancelled and alert.original.complete
@@ -698,7 +703,7 @@ def prepare_invoice_correction(event_key):
         "invoice_correction.html", page="factures", alert=alert, cases=CORRECTION_CASES, case=case,
         original_amount=original_amount, proposed_amount=proposed_amount,
         corrected_amount=corrected_amount, amount_input=amount_input,
-        steps=steps, error=error, can_confirm=can_confirm, decision=decision,
+        steps=steps, error=error, can_confirm=can_confirm, decision=decision, use_custom_amount=use_custom_amount,
         calendar_revision=current_connection().revision,
     )
 

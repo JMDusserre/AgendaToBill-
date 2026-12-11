@@ -101,8 +101,12 @@ def as_utc(dt):
     return ensure_aware(dt).astimezone(timezone.utc)
 
 
+def duration_seconds(start, end):
+    return (as_utc(end) - as_utc(start)).total_seconds()
+
+
 def duration_hours(start, end):
-    return (as_utc(end) - as_utc(start)).total_seconds() / 3600
+    return duration_seconds(start, end) / 3600
 
 
 def event_status(start, end, now=None):

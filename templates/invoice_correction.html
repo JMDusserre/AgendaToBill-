@@ -41,11 +41,19 @@
         <input type="hidden" name="invoice_filename" value="{{ alert.filename }}">
         {% if error %}<p class="warning" role="alert">{{ error }}</p>{% endif %}
         <div class="form-group">
-            <label for="corrected-amount">Nouveau montant en euros</label>
-            <input id="corrected-amount" name="corrected_amount" type="text" inputmode="decimal" value="{{ amount_input }}">
             {% if proposed_amount is none %}
+                <input type="hidden" name="use_custom_amount" value="1">
                 <p>Vérifie le montant et la durée sur le PDF original, puis saisis le montant corrigé.</p>
+            {% else %}
+                <label class="correction-custom-option">
+                    <input type="checkbox" name="use_custom_amount" value="1" {% if use_custom_amount %}checked{% endif %}>
+                    Saisir un autre montant
+                </label>
             {% endif %}
+            <div class="correction-custom-amount">
+                <label for="corrected-amount">Nouveau montant en euros</label>
+                <input id="corrected-amount" name="corrected_amount" type="text" inputmode="decimal" value="{{ amount_input }}">
+            </div>
         </div>
         <div class="form-group">
             <label for="correction-case">La facture a-t-elle déjà été réglée ?</label>

@@ -124,6 +124,10 @@ th, td {
     font-size: 1.25rem;
 }
 
+.correction-custom-option:has(input:not(:checked)) + .correction-custom-amount {
+    display: none;
+}
+
 .correction-decision {
     border: 1px solid #c7c7cc;
     border-radius: 8px;

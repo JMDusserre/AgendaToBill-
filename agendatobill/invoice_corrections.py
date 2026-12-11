@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 from agendatobill import pdf_generator
-from agendatobill.billing import CALENDAR_CHANGED, paris_date, parse_billing_event
+from agendatobill.billing import CALENDAR_CHANGED, duration_seconds, paris_date, parse_billing_event
 from agendatobill.calendar_sync import CalendarError
 from agendatobill.invoice_fields import archived_invoice_schedule, occurrence_invoice_schedule, pdf_plain_text
 from agendatobill.issued_lessons import record_corrected_lesson
@@ -51,15 +51,15 @@ def original_invoice_amount(invoice):
     return None
 
 
-def suggested_amount(alert, original_amount):
-    if original_amount is None or not alert.original.duration:
+def suggested_amount(original, current, current_seconds, original_amount):
+    if original_amount is None or not original.duration:
         return None
-    original_hours = Decimal(alert.original.duration)
-    if original_hours <= 0 or alert.current_seconds <= 0:
+    original_hours = Decimal(original.duration)
+    if original_hours <= 0 or current_seconds <= 0:
         return None
-    if alert.current.duration == alert.original.duration:
+    if current.duration == original.duration:
         return original_amount
-    new_hours = Decimal(str(alert.current_seconds)) / 3600
+    new_hours = Decimal(str(current_seconds)) / 3600
     proportion = original_amount * new_hours / original_hours
     return proportion.quantize(_CENT, rounding=ROUND_HALF_UP)
 
@@ -72,7 +72,9 @@ def suggested_amounts(alerts):
     invoices = InvoiceDocument.query.filter(InvoiceDocument.filename.in_(filenames))
     original_amounts = {invoice.filename: original_invoice_amount(invoice) for invoice in invoices}
     return {
-        alert.event_key: suggested_amount(alert, original_amounts.get(alert.filename)) for alert in eligible
+        alert.event_key: suggested_amount(alert.original, alert.current, alert.current_seconds,
+                                          original_amounts.get(alert.filename))
+        for alert in eligible
     }
 
 
@@ -146,7 +148,7 @@ def _original_invoice_details(invoice):
     return student, recipient, next(iter(addresses)), f"facture n° {printed_number} du {issue_date}"
 
 
-def issue_correction(event_key, filename, case, amount):
+def issue_correction(event_key, filename, case, *, custom_amount=None):
     """Archive the correction in the caller's locked calendar transaction."""
     row = db.session.get(IssuedLesson, event_key, populate_existing=True)
     if row is None or row.filename != filename or row.cancelled:
@@ -165,10 +167,16 @@ def issue_correction(event_key, filename, case, amount):
     if original == current:
         raise CalendarError(CALENDAR_CHANGED)
 
+    original_amount = original_invoice_amount(invoice)
+    amount = custom_amount
+    if amount is None:
+        amount = suggested_amount(original, current, duration_seconds(event.start, event.end), original_amount)
+        if amount is None:
+            raise ValueError("Aucun montant automatique n’est disponible. Saisis le montant corrigé.")
+
     student, recipient, address, reference = _original_invoice_details(invoice)
     credit = None
     if case == "paid":
-        original_amount = original_invoice_amount(invoice)
         if original_amount is None:
             raise ValueError(_UNREADABLE_INVOICE)
         credit = pdf_generator.generate_pdf_invoice(

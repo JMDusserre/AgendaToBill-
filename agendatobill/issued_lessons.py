@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from agendatobill.billing import STABLE_KEY_PREFIX, as_utc, parse_billing_event
+from agendatobill.billing import STABLE_KEY_PREFIX, duration_seconds, parse_billing_event
 from agendatobill.invoice_fields import InvoiceSchedule, archived_invoice_schedule, occurrence_invoice_schedule
 from agendatobill.invoice_review import InvoiceHistory
 from agendatobill.models import InvoiceDocument, IssuedLesson, db
@@ -103,9 +103,8 @@ def lesson_alerts():
         latest = parse_billing_event(row.latest)
         current = occurrence_invoice_schedule(latest)
         if row.cancelled or not original.complete or original != current:
-            elapsed = as_utc(latest.end) - as_utc(latest.start)
             alerts.append((latest.start, LessonAlert(
-                row.event_key, latest.title, row.filename, number, original, current, elapsed.total_seconds(),
-                row.cancelled,
+                row.event_key, latest.title, row.filename, number, original, current,
+                duration_seconds(latest.start, latest.end), row.cancelled,
             )))
     return [alert for _, alert in sorted(alerts, key=lambda entry: entry[0], reverse=True)]
