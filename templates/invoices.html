@@ -1,10 +1,6 @@
 {% extends "base.html" %}
 {% from "_client_fields.html" import client_fields %}
-
-{% macro euros(cents) -%}
-    {% set magnitude = cents | abs -%}
-    {{ '-' if cents < 0 else '' }}{{ '{:,}'.format(magnitude // 100) | replace(',', ' ') }},{{ '%02d' | format(magnitude % 100) }} €
-{%- endmacro %}
+{% from "_ui.html" import icon, euros, empty_state %}
 
 {% macro duration_label(value) -%}
     {{ value | replace('.', ',') }} h
@@ -18,31 +14,83 @@
 {% endblock %}
 
 {% block content %}
-<h2>🎸 Facturation</h2>
-<h3>À facturer</h3>
+<header class="page-heading">
+    <div>
+        <h1 tabindex="-1">Factures</h1>
+        <p>Consultez les cours de votre agenda, émettez vos factures et retrouvez vos PDF.</p>
+    </div>
+    <div class="form-actions">
+        {% if provider_label %}
+            <a class="btn-edit" href="{{ url_for('agenda') }}">{{ icon('calendar', 18) }} Voir l’agenda</a>
+            <a class="btn" href="{{ url_for('index') }}" data-sync-link>{{ icon('refresh', 18) }} <span>Synchroniser</span></a>
+        {% else %}
+            <a class="btn" href="{{ url_for('calendar_settings.index') }}">{{ icon('link', 18) }} Connecter un agenda</a>
+        {% endif %}
+    </div>
+</header>
+
+<section class="metrics-grid" aria-label="Indicateurs de facturation">
+    <div class="metric">
+        <span class="metric-icon metric-icon--success">{{ icon('wallet', 19) }}</span>
+        <span class="metric-label">Facturé ce mois</span>
+        <strong class="metric-value">{{ euros(month_total) }}</strong>
+        <small>Selon la date des cours</small>
+    </div>
+    <div class="metric">
+        <span class="metric-icon">{{ icon('clock', 19) }}</span>
+        <span class="metric-label">Montant à facturer</span>
+        <strong class="metric-value">{% if calendar_ready %}{{ euros(pending_cents) }}{% else %}—{% endif %}</strong>
+        <small>{% if calendar_ready %}{{ preview_data | selectattr('billable') | list | length }} cours facturables{% else %}Après synchronisation{% endif %}</small>
+    </div>
+    <div class="metric">
+        {% set review_count = (lesson_alerts | length) + (preview_data | rejectattr('billable') | list | length) %}
+        <span class="metric-icon metric-icon--warning">{{ icon('alert', 19) }}</span>
+        <span class="metric-label">Éléments à traiter</span>
+        <strong class="metric-value">{{ review_count }}</strong>
+        <small>Écarts et cours bloqués</small>
+    </div>
+    <div class="metric">
+        <span class="metric-icon metric-icon--info">{{ icon('file', 19) }}</span>
+        <span class="metric-label">Factures émises</span>
+        <strong class="metric-value">{{ invoice_count }}</strong>
+        <small>Dans les archives</small>
+    </div>
+</section>
+
 {% set selected_courses = preview_data | selectattr('pre_selected') | list %}
 {% set selected_count = selected_courses | length %}
+<section class="card billing-queue" id="billing-queue" aria-labelledby="billing-queue-title">
+<div class="panel-heading">
+    <div>
+        <h2 id="billing-queue-title">À facturer</h2>
+        <p>{% if preview_data %}Sélectionnez les cours pour lesquels vous souhaitez émettre une facture.{% else %}Les cours terminés et en attente de facturation apparaissent ici.{% endif %}</p>
+    </div>
+    {% if provider_label %}
+        <span class="badge {{ 'badge-success' if calendar_ready else 'badge-warning' }}">
+            {{ icon('refresh', 14) }} {{ provider_label }} · {{ 'Synchronisé' if calendar_ready else 'Synchronisation à vérifier' }}
+        </span>
+    {% else %}
+        <a class="badge badge-accent" href="{{ url_for('calendar_settings.index') }}">{{ icon('link', 14) }} Agenda à connecter</a>
+    {% endif %}
+</div>
 <form id="invoice-selection" action="{{ url_for('generate') }}" method="POST">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="calendar_revision" value="{{ calendar_revision }}">
     {% if preview_data %}
-        <div class="card">
-            <p style="font-size: 13px; color: #8e8e93; margin-top: 0; margin-bottom: 15px;">
-                Coche les cours à facturer. Associe un client aux cours qui restent à identifier.
-            </p>
-            <table>
-                <tr><th></th><th>Événement</th><th>Horaires</th><th>Durée</th><th>€</th></tr>
+            <table class="billing-table" role="table">
+                <thead role="rowgroup"><tr role="row"><th class="check-cell" scope="col"><span class="visually-hidden">Sélectionner</span></th><th scope="col">Cours / client</th><th scope="col">Horaire</th><th class="numeric" scope="col">Durée</th><th class="numeric" scope="col">Montant</th></tr></thead>
+                <tbody role="rowgroup">
                 {% for row in preview_data %}
-                <tr id="{{ row.anchor }}" class="invoice-course" tabindex="-1">
-                    <td>
+                <tr id="{{ row.anchor }}" class="invoice-course" tabindex="-1" role="row">
+                    <td class="check-cell" role="cell">
                         {% if not row.review_required %}
                             <input class="pick" type="checkbox" name="event_ids" value="{{ row.event_key }}"
                                 aria-label="Facturer {{ row.event_title }}" {% if row.pre_selected %}checked{% endif %}
                                 {% if row.billable %}data-amount-cents="{{ row.amount_cents }}"{% else %}disabled{% endif %}>
                         {% endif %}
                     </td>
-                    <td>
-                        {{ row.nom }}
+                    <td class="course-label" role="cell">
+                        <span class="course-name">{{ row.nom }}</span>
                         {% if row.associated_client and row.billable %}
                             <span class="row-note">{{ row.event_title }} · {{ row.rate | replace('.', ',') }} €/h</span>
                         {% endif %}
@@ -63,31 +111,50 @@
                             </button>
                         {% endif %}
                     </td>
-                    <td>{{ row.lesson_time }}</td>
-                    <td>{{ row.duree }}h</td>
-                    <td>{{ row.montant }}</td>
+                    <td class="course-time" role="cell">{{ row.lesson_time }}</td>
+                    <td class="numeric course-duration" role="cell">{{ row.duree }}h</td>
+                    <td class="numeric course-amount" role="cell">{% if row.amount_cents is not none %}{{ euros(row.amount_cents) }}{% else %}—{% endif %}</td>
                 </tr>
                 {% endfor %}
+                </tbody>
             </table>
-            <div class="total">Total en attente · {{ euros(pending_cents) }}</div>
-        </div>
+    {% else %}
+        {% if calendar_ready %}
+            {{ empty_state('check', 'Aucun cours en attente', 'Les prochaines séances pourront être facturées après leur fin et la synchronisation de l’agenda.') }}
+        {% else %}
+            {{ empty_state('calendar', 'Aucun cours disponible', 'Connectez un agenda ou vérifiez la synchronisation pour charger les cours.') }}
+        {% endif %}
     {% endif %}
+    <div class="selection-footer">
+    <div>
     <p id="invoice-selection-summary" class="invoice-selection-summary" role="status">
         {% if selected_count %}
             {{ selected_count }} cours sélectionné{% if selected_count > 1 %}s{% endif %} · {{ euros(selected_courses | sum(attribute='amount_cents')) }}
         {% else %}Aucun cours sélectionné{% endif %}
     </p>
+    {% if preview_data %}<div class="total">Total en attente · {{ euros(pending_cents) }}</div>{% endif %}
+    </div>
+    <div class="form-actions selection-actions">
+    <button class="btn-edit" type="button" data-toggle-invoices hidden>Tout sélectionner</button>
     <button id="issue-invoices" type="submit" class="btn" aria-describedby="invoice-selection-summary"
         {% if not selected_count %}disabled{% endif %}>
+        {{ icon('file', 17) }}<span id="issue-invoices-label">
         {% if not selected_count %}Émettre les factures
         {% elif selected_count == 1 %}Émettre 1 facture
         {% else %}Émettre {{ selected_count }} factures{% endif %}
+        </span>
     </button>
+    </div>
+    </div>
 </form>
+</section>
 
 {% if lesson_alerts %}
     <section class="card" aria-labelledby="issued-lesson-changes">
-        <h3 id="issued-lesson-changes">À vérifier</h3>
+        <div class="panel-heading">
+            <div><h2 id="issued-lesson-changes">À vérifier</h2><p>Changements d’agenda après émission d’une facture.</p></div>
+            <span class="badge badge-warning">{{ lesson_alerts | length }} à traiter</span>
+        </div>
         <ul class="invoice-list">
             {% for alert in lesson_alerts %}
                 {% set date_changed = alert.original.date != alert.current.date %}
@@ -120,8 +187,8 @@
                         </p>
                     </div>
                     <div class="invoice-review-actions">
-                        <a href="{{ url_for('view_file', filename=alert.filename) }}">
-                            Ouvrir le PDF d’origine{% if alert.invoice_number %} n° {{ alert.invoice_number }}{% endif %}
+                        <a href="{{ url_for('view_file', filename=alert.filename) }}" target="_blank" rel="noopener">
+                            {{ icon('file', 16) }} Ouvrir le PDF d’origine{% if alert.invoice_number %} n° {{ alert.invoice_number }}{% endif %}
                         </a>
                         <a class="btn-edit" href="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
                             {{ 'Préparer un avoir' if alert.cancelled else 'Corriger la facture' }}
@@ -165,8 +232,11 @@
 
 {% if show_client_picker %}
     <dialog id="client-association-dialog" class="association-dialog" aria-labelledby="client-association-heading">
-        <h3 id="client-association-heading">Associer ou créer un client</h3>
-        <p id="client-association-course"></p>
+        <div class="dialog-heading">
+            <h2 id="client-association-heading">Associer ou créer un client</h2>
+            <button type="button" class="icon-button" data-close-dialog aria-label="Fermer">{{ icon('close', 18) }}</button>
+        </div>
+        <p id="client-association-course" class="muted"></p>
         <form id="client-association-form" action="{{ url_for('associate_invoice_client') }}" method="POST">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <input type="hidden" name="calendar_revision" value="{{ calendar_revision }}">
@@ -202,24 +272,50 @@
                 <button type="submit" class="btn">Créer et associer le client</button>
             </form>
         </details>
-        <button type="button" class="btn-edit" data-close-dialog>Annuler</button>
     </dialog>
 {% endif %}
 
+<div class="{{ 'dashboard-grid' if activity else '' }}">
+    {% if activity %}
+    <section class="card" aria-labelledby="activity-heading">
+        <div class="panel-heading"><div><h2 id="activity-heading">Évolution de la facturation</h2><p>Montants facturés selon la date des cours, sur six mois.</p></div>{{ icon('bars', 19) }}</div>
+        <ol class="billing-chart" aria-label="Facturation mensuelle">
+            {% for month in activity %}
+            <li title="{{ month.label }} · {{ euros(month.cents) }}">
+                <span class="visually-hidden">{{ month.label }} · {{ euros(month.cents) }}</span>
+                <span class="chart-column" aria-hidden="true"><span class="chart-bar" style="--height: {{ month.percent }}%"></span></span>
+                <span aria-hidden="true">{{ month.short_label }}</span>
+            </li>
+            {% endfor %}
+        </ol>
+    </section>
+    {% endif %}
+    <section class="card" aria-labelledby="next-actions-heading">
+        <div class="panel-heading"><div><h2 id="next-actions-heading">Suivi de l’activité</h2>{% if completed_count is not none %}<p>{{ completed_count }} cours terminés dans la période synchronisée.</p>{% endif %}</div></div>
+        <ul class="action-links">
+            {% if not calendar_ready %}<li><a href="{{ url_for('calendar_settings.index') }}">{{ icon('link', 18) }} Vérifier la connexion de l’agenda {{ icon('arrow', 16) }}</a></li>{% endif %}
+            {% if lesson_alerts %}<li><a href="#issued-lesson-changes">{{ icon('alert', 18) }} Examiner les changements {{ icon('arrow', 16) }}</a></li>{% endif %}
+            {% if preview_data %}<li><a href="#billing-queue">{{ icon('clock', 18) }} Vérifier les cours en attente {{ icon('arrow', 16) }}</a></li>{% endif %}
+            {% if calendar_ready %}<li><a href="{{ url_for('agenda') }}">{{ icon('calendar', 18) }} Consulter l’agenda {{ icon('arrow', 16) }}</a></li>{% endif %}
+            <li><a href="#issued-invoices">{{ icon('file', 18) }} Retrouver les factures {{ icon('arrow', 16) }}</a></li>
+        </ul>
+    </section>
+</div>
+
 <section class="card" aria-labelledby="issued-invoices">
-    <h3 id="issued-invoices">Factures émises</h3>
+    <div class="panel-heading"><div><h2 id="issued-invoices">Factures émises</h2><p>Retrouvez les PDF archivés par client, numéro ou date.</p></div></div>
 
     <form action="{{ url_for('index') }}" method="GET" class="search-bar">
         <input type="search" name="search" aria-label="Rechercher dans les archives" placeholder="Client, numéro ou date" value="{{ search_query }}">
-        <button type="submit" aria-label="Rechercher">🔍</button>
+        <button type="submit" class="icon-button" aria-label="Rechercher">{{ icon('search', 18) }}</button>
         {% if search_query %}
-            <a href="{{ url_for('index') }}" class="btn-edit" style="margin-top: 0; padding: 10px; text-decoration: none; width: auto; flex: none;">❌</a>
+            <a href="{{ url_for('index', _anchor='issued-invoices') }}" class="icon-button" aria-label="Effacer la recherche">{{ icon('close', 18) }}</a>
         {% endif %}
     </form>
 
     {% if archives %}
         {% for group in archives %}
-        <details {% if loop.first %}open{% endif %}>
+        <details class="archive-month" {% if loop.first %}open{% endif %}>
             <summary>{{ group.month }}</summary>
             <div class="urssaf-box">
                 <div class="urssaf-total">Chiffre d'affaires acté : {{ group.urssaf }} €</div>
@@ -229,7 +325,7 @@
                 <li class="issued-invoice-item">
                     <div class="issued-invoice-details">
                         <a class="issued-invoice-title" href="{{ url_for('view_file', filename=item.filename) }}" title="{{ item.filename }}" target="_blank" rel="noopener">
-                            {{ item.kind }}{% if item.header.number %} n° {{ item.header.number }}{% endif %}
+                            {{ icon('file', 17) }} {{ item.kind }}{% if item.header.number %} n° {{ item.header.number }}{% endif %}
                         </a>
                         {% if not item.header.number %}<span class="invoice-meta"> · Numéro indisponible</span>{% endif %}
                         <p class="invoice-client">{{ item.header.client or 'Client indisponible' }}</p>
@@ -246,7 +342,7 @@
                             <form action="{{ url_for('delete_file') }}" method="POST" onsubmit="return confirm('Supprimer ce fichier définitivement ?');">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                 <input type="hidden" name="filename" value="{{ item.filename }}">
-                                <button type="submit" class="delete-icon" aria-label="Supprimer {{ item.kind }}{% if item.header.number %} n° {{ item.header.number }}{% endif %}" title="Supprimer">🗑️</button>
+                                <button type="submit" class="icon-button delete-icon" aria-label="Supprimer {{ item.kind }}{% if item.header.number %} n° {{ item.header.number }}{% endif %}" title="Supprimer">{{ icon('trash', 18) }}</button>
                             </form>
                         {% endif %}
                     </div>
@@ -256,7 +352,7 @@
         </details>
         {% endfor %}
     {% else %}
-        <p class="invoice-meta">{% if search_query %}Aucune facture correspondante.{% else %}Aucune facture dans les archives.{% endif %}</p>
+        {{ empty_state('file', 'Aucune facture correspondante' if search_query else 'Aucune facture dans les archives', 'Essayez un autre nom, numéro ou jour.' if search_query else 'Les PDF seront disponibles ici après émission.') }}
     {% endif %}
     {% if other_documents %}
         <ul class="archive-list">
@@ -266,21 +362,23 @@
                 <form action="{{ url_for('delete_file') }}" method="POST" onsubmit="return confirm('Supprimer ce fichier définitivement ?');">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <input type="hidden" name="filename" value="{{ item.filename }}">
-                    <button type="submit" class="delete-icon" aria-label="Supprimer {{ item.label }}" title="Supprimer">🗑️</button>
+                    <button type="submit" class="icon-button delete-icon" aria-label="Supprimer {{ item.label }}" title="Supprimer">{{ icon('trash', 18) }}</button>
                 </form>
             </li>
         {% endfor %}
         </ul>
     {% endif %}
     {% if archives or other_documents %}
-        <form action="{{ url_for('download_zip') }}" method="POST" style="margin-top: 20px;">
+        <div class="form-actions archive-actions">
+        <form action="{{ url_for('download_zip') }}" method="POST">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn btn-success">Télécharger l’archive ZIP</button>
+            <button type="submit" class="btn-edit">{{ icon('download', 18) }} Télécharger l’archive ZIP</button>
         </form>
         <form action="{{ url_for('refresh_recap') }}" method="POST">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="btn-edit">Recalculer le récapitulatif URSSAF</button>
+            <button type="submit" class="btn-edit">{{ icon('refresh', 17) }} Recalculer le récapitulatif URSSAF</button>
         </form>
+        </div>
     {% endif %}
 </section>
 {% endblock %}

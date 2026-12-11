@@ -113,7 +113,8 @@ class ClientAssociationTests(unittest.TestCase):
         self.assertIn(f'id="{destination.split("#")[1]}"', manual_row)
         self.assertIn("Émilie Martin", manual_row)
         self.assertIn("Émilie – guitare · 42,50 €/h", manual_row)
-        self.assertIn("63.75", manual_row)
+        self.assertIn("63,75\N{NO-BREAK SPACE}€", manual_row)
+        self.assertIn('data-amount-cents="6375"', manual_row)
         self.assertIn("Modifier l’association", manual_row)
         self.assertNotIn("Émilie Martin", self.row(self.other_occurrence))
 

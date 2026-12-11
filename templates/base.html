@@ -1,52 +1,131 @@
+{% from "_ui.html" import icon, brand, flash_notice %}
+{% set page_name = {'factures': 'Factures', 'agenda': 'Agenda', 'clients': 'Clients', 'settings': 'Réglages'}.get(page, 'Espace de travail') %}
+{% set navigation = [
+    ('factures', 'index', 'file', 'Factures'),
+    ('agenda', 'agenda', 'calendar', 'Agenda'),
+    ('clients', 'clients', 'people', 'Clients'),
+    ('settings', 'calendar_settings.index', 'settings', 'Réglages')
+] %}
+{% set user_name = session.get('username', 'Mon espace') %}
 <!DOCTYPE html>
 <html lang="fr">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>App Guitare</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>{% block title %}{{ page_name }}{% endblock %} · AgendaToBill</title>
+    <script src="{{ url_for('static', filename='appearance.js') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='tokens.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+    <script defer src="{{ url_for('static', filename='shell.js') }}"></script>
     {% block scripts %}{% endblock %}
 </head>
 <body>
+    <a class="skip-link" href="#main-content">Aller au contenu</a>
+    {% block layout %}
+    <div class="app-shell">
+        <aside class="sidebar" id="app-sidebar">
+            <a class="brand" href="{{ url_for('index') }}" aria-label="AgendaToBill, accueil">{{ brand() }}</a>
+            <nav class="navigation" aria-label="Navigation principale">
+                {% for key, endpoint, symbol, label in navigation %}
+                <a class="nav-link" href="{{ url_for(endpoint) }}" {% if page == key %}aria-current="page"{% endif %} title="{{ label }}">
+                    {{ icon(symbol, 19) }}<span>{{ label }}</span>
+                </a>
+                {% endfor %}
+            </nav>
+            <div class="sidebar-account">
+                <span class="avatar" aria-hidden="true">{{ user_name[:1] | upper }}</span>
+                <span class="account-name">{{ user_name }}</span>
+                <form action="{{ url_for('logout') }}" method="POST">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button class="icon-button" type="submit" title="Déconnexion" aria-label="Déconnexion">{{ icon('logout', 18) }}</button>
+                </form>
+            </div>
+        </aside>
 
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for category, message in messages %}
-            {% if category == 'existing_invoice' %}
-                <div class="warning">Cours déjà facturé.
-                    <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture existante</a>
+        <div class="app-main">
+            <header class="topbar">
+                <div class="topbar-left">
+                    <button class="icon-button sidebar-toggle" type="button" aria-controls="app-sidebar" aria-pressed="false" aria-label="Réduire le menu" title="Réduire le menu" data-sidebar-toggle hidden>{{ icon('panel', 19) }}</button>
+                    <div class="breadcrumb"><span>Espace de travail</span>{{ icon('right', 13) }}<b>{{ page_name }}</b></div>
+                    <a class="brand mobile-brand" href="{{ url_for('index') }}" aria-label="AgendaToBill, accueil">{{ brand() }}</a>
                 </div>
-            {% elif category == 'corrected_invoice' %}
-                <div class="success">Correction enregistrée.
-                    <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture mise à jour</a>
+                <div class="topbar-actions">
+                    <button class="quick-search" type="button" aria-label="Accès rapide" aria-haspopup="dialog" aria-controls="command-menu" data-open-command hidden>
+                        {{ icon('search', 17) }}<span>Accès rapide</span><kbd data-command-shortcut>Ctrl K</kbd>
+                    </button>
+                    <label class="theme-control" title="Apparence">
+                        {{ icon('sun', 18) }}
+                        <span class="visually-hidden">Apparence</span>
+                        <select data-theme-select>
+                            <option value="system">Système</option>
+                            <option value="light">Clair</option>
+                            <option value="dark">Sombre</option>
+                        </select>
+                        {{ icon('down', 13) }}
+                    </label>
+                    <details class="mobile-account">
+                        <summary class="avatar" aria-label="Compte {{ user_name }}">{{ user_name[:1] | upper }}</summary>
+                        <div class="account-popover">
+                            <strong>{{ user_name }}</strong>
+                            <form action="{{ url_for('logout') }}" method="POST">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <button class="btn-edit" type="submit">{{ icon('logout', 17) }} Déconnexion</button>
+                            </form>
+                        </div>
+                    </details>
                 </div>
-            {% else %}
-                <div class="{{ 'success' if category == 'success' else 'warning' }}">{{ message }}</div>
-            {% endif %}
-        {% endfor %}
-    {% endwith %}
-    {% for note in notices or [] %}
-        <div class="warning">{{ note }}</div>
-    {% endfor %}
+            </header>
+            <main class="page-content" id="main-content">
+                {% block notices %}
+                    {% with messages = get_flashed_messages(with_categories=true) %}
+                        {% for category, message in messages %}
+                            {% if category == 'existing_invoice' %}
+                                {% call flash_notice('warning', 'alert') %}Cours déjà facturé. <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture existante</a>{% endcall %}
+                            {% elif category == 'corrected_invoice' %}
+                                {% call flash_notice('success', 'check') %}Correction enregistrée. <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture mise à jour</a>{% endcall %}
+                            {% elif category == 'success' %}
+                                {% call flash_notice('success', 'check') %}{{ message }}{% endcall %}
+                            {% else %}
+                                {% call flash_notice('warning', 'alert') %}{{ message }}{% endcall %}
+                            {% endif %}
+                        {% endfor %}
+                    {% endwith %}
+                    {% for note in notices or [] %}
+                        <div class="notice notice--warning" role="status">{{ icon('alert', 19) }}<div>{{ note }}</div></div>
+                    {% endfor %}
+                {% endblock %}
+                {% block content %}{% endblock %}
+            </main>
+        </div>
 
-    {% block content %}{% endblock %}
-
-    <div class="nav-bar">
-        <form action="{{ url_for('logout') }}" method="POST" style="margin:0;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="logout-btn">Déconnexion</button>
-        </form>
-        <a href="{{ url_for('index') }}" class="nav-item {% if page == 'factures' %}active{% endif %}">
-            <span class="nav-icon">🧾</span><span>Factures</span>
-        </a>
-        <a href="{{ url_for('agenda') }}" class="nav-item {% if page == 'agenda' %}active{% endif %}">
-            <span class="nav-icon">📅</span><span>Agenda</span>
-        </a>
-        <a href="{{ url_for('clients') }}" class="nav-item {% if page == 'clients' %}active{% endif %}">
-            <span class="nav-icon">👥</span><span>Clients</span>
-        </a>
-        <a href="{{ url_for('calendar_settings.index') }}" class="nav-item {% if page == 'settings' %}active{% endif %}">
-            <span class="nav-icon">⚙️</span><span>Réglages</span>
-        </a>
+        <nav class="mobile-nav" aria-label="Navigation mobile">
+            {% for key, endpoint, symbol, label in navigation %}
+            <a class="nav-link" href="{{ url_for(endpoint) }}" {% if page == key %}aria-current="page"{% endif %}>
+                {{ icon(symbol, 20) }}<span>{{ label }}</span>
+            </a>
+            {% endfor %}
+        </nav>
     </div>
+
+    <dialog id="command-menu" class="command-menu" aria-labelledby="command-title">
+        <div class="command-heading">
+            {{ icon('search', 20) }}
+            <h2 class="visually-hidden" id="command-title">Accès rapide</h2>
+            <input id="command-query" type="search" placeholder="Ouvrir une page ou chercher une facture" aria-label="Rechercher une page ou une facture" autocomplete="off">
+            <button type="button" class="icon-button" aria-label="Fermer l’accès rapide" data-close-command>{{ icon('close', 18) }}</button>
+        </div>
+        <div class="command-results">
+            <div class="command-links">
+                {% for _, endpoint, symbol, label in navigation %}
+                    <a href="{{ url_for(endpoint) }}" data-command-link>{{ icon(symbol, 18) }}{{ label }}{{ icon('arrow', 15) }}</a>
+                {% endfor %}
+            </div>
+            <a class="command-search-result" href="{{ url_for('index', _anchor='issued-invoices') }}" data-command-search hidden>
+                {{ icon('file', 18) }} <span>Rechercher dans les factures</span> {{ icon('arrow', 15) }}
+            </a>
+        </div>
+    </dialog>
+    {% endblock %}
 </body>
 </html>

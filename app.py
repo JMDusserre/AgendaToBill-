@@ -5,7 +5,7 @@ import math
 import os
 import secrets
 import zipfile
-from datetime import timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 from urllib.parse import urlparse
@@ -45,6 +45,7 @@ from agendatobill.billing import (
 )
 from agendatobill.calendar_settings import FLOW_SESSION_KEY, discard_google_flow, settings
 from agendatobill.calendar_sources import (
+    PROVIDER_LABELS,
     STALE_AGENDA,
     UNAVAILABLE_SNAPSHOT,
     CalendarSyncResult,
@@ -235,7 +236,6 @@ def get_preview_data(student_db):
             "nom": display_name(student_key) if student_key is not None else raw_name,
             "duree": f"{duration:.2f}",
             "rate": f"{rate:.2f}" if billable else None,
-            "montant": amount if amount is not None else "—",
             "amount_cents": amount_cents,
             "note": note,
         })
@@ -255,7 +255,7 @@ def month_label(moment):
     return f"{FRENCH_MONTHS[moment.month - 1]} {moment.year}"
 
 
-def list_archives_with_info(search_query=""):
+def list_archives_with_info(search_query, totals):
     documents = InvoiceDocument.query.order_by(InvoiceDocument.created_at.desc()).all()
     corrections = {}
     invoice_kinds = {}
@@ -272,6 +272,7 @@ def list_archives_with_info(search_query=""):
         corrections[correction.original_filename] = (label, correction.replacement_filename)
     by_month = {}
     other_documents = []
+    invoice_count = 0
 
     for document in documents:
         filename = document.filename
@@ -281,6 +282,8 @@ def list_archives_with_info(search_query=""):
                 other_documents.append({"filename": filename, "label": label})
             continue
 
+        kind = invoice_kinds.get(filename, "Facture")
+        invoice_count += kind != "Avoir intégral"
         header = archived_invoice_header(document.content, document.invoice_number)
         number_label = f"n° {header.number}" if header.number else ""
         search_fields = (filename, header.client or "", header.issue_date or "", number_label)
@@ -292,16 +295,34 @@ def list_archives_with_info(search_query=""):
         group["files"].append({
             "filename": filename,
             "header": header,
-            "kind": invoice_kinds.get(filename, "Facture"),
+            "kind": kind,
             "amount_cents": int(amount * 100) if amount is not None else None,
             "correction": corrections.get(filename),
         })
 
-    totals = urssaf_totals()
     for group in by_month.values():
         group["urssaf"] = f"{totals.get(group['month'], 0.0):.2f}"
 
-    return list(by_month.values()), other_documents
+    return list(by_month.values()), other_documents, invoice_count
+
+
+def billing_activity(monthly_totals):
+    """Prepare the six latest months using the existing billed-amount summary."""
+    now = datetime.now(PARIS)
+    current_month = now.year * 12 + now.month - 1
+    months = []
+    for offset in range(5, -1, -1):
+        year, month = divmod(current_month - offset, 12)
+        label = f"{FRENCH_MONTHS[month]} {year}"
+        amount = monthly_totals.get(label, 0)
+        cents = int(Decimal(f"{amount:.2f}") * 100) if math.isfinite(amount) else 0
+        months.append({"label": label, "short_label": FRENCH_MONTHS[month][:3], "cents": cents})
+    peak = max(month["cents"] for month in months)
+    if peak > 0 and all(month["cents"] >= 0 for month in months):
+        for month in months:
+            month["percent"] = round(month["cents"] * 100 / peak)
+        return months[-1]["cents"], months
+    return months[-1]["cents"], []
 
 
 def login():
@@ -381,14 +402,18 @@ def index():
     else:
         sync = CalendarSyncResult([], current_connection().revision)
     connection = current_connection()
+    provider = active_provider(connection)
+    calendar_ready = bool(provider and sync.revision == connection.revision)
     student_db = {}
-    if sync.revision == connection.revision and active_provider(connection):
+    if calendar_ready:
         student_db = students_map()
         preview_data, pending_cents, warnings = get_preview_data(student_db)
     else:
         preview_data, pending_cents, warnings = [], 0, []
     alerts = lesson_alerts()
-    archives, other_documents = list_archives_with_info(search_query)
+    monthly_totals = urssaf_totals()
+    archives, other_documents, invoice_count = list_archives_with_info(search_query, monthly_totals)
+    month_total, activity = billing_activity(monthly_totals)
     return render_template(
         "invoices.html",
         page="factures",
@@ -398,6 +423,12 @@ def index():
         pending_cents=pending_cents,
         archives=archives,
         other_documents=other_documents,
+        invoice_count=invoice_count,
+        month_total=month_total,
+        activity=activity,
+        calendar_ready=calendar_ready,
+        provider_label=PROVIDER_LABELS.get(provider),
+        completed_count=sum(event.get("status") == "terminé" for event in load_agenda_events()) if calendar_ready else None,
         search_query=search_query,
         calendar_revision=connection.revision,
         students=student_db,
@@ -407,13 +438,16 @@ def index():
 
 
 def agenda():
-    if not active_provider(current_connection()):
+    provider = active_provider(current_connection())
+    if not provider:
         return redirect(url_for("calendar_settings.index"))
     sync = sync_active_calendar()
     return render_template(
         "agenda.html",
         page="agenda",
         agenda_events=load_agenda_events(),
+        provider_label=PROVIDER_LABELS.get(provider),
+        calendar_ready=sync.revision is not None,
         notices=sync.notices,
     )
 

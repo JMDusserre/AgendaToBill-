@@ -1,35 +1,60 @@
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-    <title>Connexion</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">
-</head>
-<body>
-    <div class="card">
-        <h2>App Guitare</h2>
-        {% if profile_link %}
-            <p>Connexion à <strong>{{ profile_name }}</strong><br>
-                <a href="{{ profile_link.url }}">Accéder au compte {{ profile_link.name }}</a>
-            </p>
-        {% endif %}
-        {% with messages = get_flashed_messages() %}
-            {% for message in messages %}<div class="warning">{{ message }}</div>{% endfor %}
-        {% endwith %}
-        <form method="POST">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="text" name="username" placeholder="Nom" autocomplete="username" autofocus>
-            <input type="password" name="password" placeholder="Mot de passe" autocomplete="current-password">
-            <button type="submit">Entrer</button>
-        </form>
-        <form method="POST" action="{{ url_for('google_login_start') }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="google-sign-in" {% if not google_sign_in_ready %}disabled aria-describedby="google-sign-in-help"{% endif %}>Se connecter avec Google</button>
-            {% if not google_sign_in_ready %}
-                <p id="google-sign-in-help" class="sign-in-help">Configure le client OAuth et l’adresse Google autorisée dans le fichier <code>.env</code>.</p>
+{% extends "base.html" %}
+{% from "_ui.html" import icon, brand, flash_notice %}
+{% block title %}Connexion{% endblock %}
+{% block scripts %}<link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">{% endblock %}
+{% block layout %}
+<div class="auth-shell">
+    <section class="auth-entry">
+        <a class="brand" href="{{ url_for('login') }}" aria-label="AgendaToBill, connexion">{{ brand() }}</a>
+        <main class="auth-main" id="main-content">
+            <div class="auth-heading">
+                <h1>Connexion</h1>
+                <p>Accédez à l’espace de <strong>{{ profile_name }}</strong>.</p>
+            </div>
+            {% with messages = get_flashed_messages() %}
+                {% for message in messages %}{% call flash_notice('warning', 'alert') %}{{ message }}{% endcall %}{% endfor %}
+            {% endwith %}
+            <form method="POST">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <div class="form-group">
+                    <label for="login-name">Nom d’utilisateur</label>
+                    <input type="text" id="login-name" name="username" autocomplete="username" required>
+                </div>
+                <div class="form-group">
+                    <label for="login-password">Mot de passe</label>
+                    <input type="password" id="login-password" name="password" autocomplete="current-password" required>
+                </div>
+                <button type="submit" class="btn btn-block">Se connecter {{ icon('arrow', 17) }}</button>
+            </form>
+            <form class="auth-google" method="POST" action="{{ url_for('google_login_start') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn-edit btn-block google-sign-in" {% if not google_sign_in_ready %}disabled aria-describedby="google-sign-in-help"{% endif %}>{{ icon('google', 18) }} Se connecter avec Google</button>
+                {% if not google_sign_in_ready %}
+                    <p id="google-sign-in-help" class="auth-help">La connexion avec Google n’est pas encore configurée pour cet espace.</p>
+                {% endif %}
+            </form>
+            {% if profile_link %}
+                <div class="auth-switch">
+                    <a href="{{ profile_link.url }}">Accéder au compte {{ profile_link.name }} {{ icon('arrow', 16) }}</a>
+                </div>
             {% endif %}
-        </form>
-    </div>
-</body>
-</html>
+        </main>
+        <label class="theme-control auth-theme">
+            {{ icon('sun', 18) }}<span class="visually-hidden">Apparence</span>
+            <select data-theme-select><option value="system">Système</option><option value="light">Clair</option><option value="dark">Sombre</option></select>
+            {{ icon('down', 13) }}
+        </label>
+    </section>
+    <aside class="auth-story">
+        <div class="auth-story-content">
+            <span class="auth-story-mark">{{ icon('brand', 31) }}</span>
+            <h2>De l’agenda<br>à la facture.</h2>
+            <ol>
+                <li>{{ icon('calendar', 19) }} Synchronisez vos cours</li>
+                <li>{{ icon('check', 19) }} Vérifiez les séances terminées</li>
+                <li>{{ icon('file', 19) }} Émettez et retrouvez vos factures</li>
+            </ol>
+        </div>
+    </aside>
+</div>
+{% endblock %}

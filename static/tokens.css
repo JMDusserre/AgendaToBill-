@@ -1,0 +1,58 @@
+/* Theme, type and spacing shared by each workspace and sign-in. */
+:root {
+    color-scheme: light;
+    --canvas: light-dark(#f7f8fb, #141620);
+    --surface: light-dark(#ffffff, #1d202c);
+    --surface-soft: light-dark(#f8f9fc, #242836);
+    --surface-hover: light-dark(#f0f2f7, #2b3040);
+    --text: light-dark(#182230, #edf0f7);
+    --muted: light-dark(#5b6679, #aeb8cc);
+    --border: light-dark(#e2e6ee, #343a4b);
+    --control-border: light-dark(#ccd3df, #59647a);
+    --accent: light-dark(#5545cb, #b8adff);
+    --primary: light-dark(#5848d3, #aa9bff);
+    --primary-hover: light-dark(#4738b7, #c0b5ff);
+    --on-primary: light-dark(#ffffff, #1d143e);
+    --accent-soft: light-dark(#eeebfd, #30294d);
+    --success: light-dark(#107052, #84e2bb);
+    --success-soft: light-dark(#e6f5ee, #1a3b33);
+    --warning: light-dark(#85531d, #f8cb8f);
+    --warning-soft: light-dark(#fff3e1, #443426);
+    --danger: light-dark(#ad3151, #f2a0b3);
+    --danger-soft: light-dark(#fcecf0, #402634);
+    --info: light-dark(#315a9f, #a7c7ff);
+    --info-soft: light-dark(#eaf2ff, #243650);
+    --focus: light-dark(#5746d9, #c2b9ff);
+    --shadow-panel: 0 1px 2px light-dark(#1f2c4610, #00000028);
+    --shadow-popover: 0 16px 50px light-dark(#20294329, #00000075);
+    --font: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --text-xs: .75rem;
+    --text-sm: .875rem;
+    --text-base: .9375rem;
+    --text-lg: 1.125rem;
+    --text-xl: 1.375rem;
+    --title: clamp(1.875rem, 3.2vw, 2.5rem);
+    --space-1: .25rem;
+    --space-2: .5rem;
+    --space-3: .75rem;
+    --space-4: 1rem;
+    --space-5: 1.25rem;
+    --space-6: 1.5rem;
+    --space-8: 2rem;
+    --space-10: 2.5rem;
+    --radius-sm: .375rem;
+    --radius: .625rem;
+    --radius-lg: .875rem;
+    --duration-fast: 140ms;
+    --ease: ease-out;
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { color-scheme: dark; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :root { --duration-fast: 0ms; }
+}

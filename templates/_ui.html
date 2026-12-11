@@ -1,0 +1,30 @@
+{% macro icon(name, size=20) -%}
+<svg class="icon" width="{{ size }}" height="{{ size }}" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='icons.svg') }}#{{ name }}"></use></svg>
+{%- endmacro %}
+
+{% macro brand() -%}
+<span class="brand-mark">{{ icon('brand', 23) }}</span>
+<span class="brand-name">Agenda<span>To</span>Bill</span>
+{%- endmacro %}
+
+{% macro euros(cents) -%}
+    {% set magnitude = cents | abs -%}
+    {{ '-' if cents < 0 else '' }}{{ '{:,}'.format(magnitude // 100) | replace(',', ' ') }},{{ '%02d' | format(magnitude % 100) }} €
+{%- endmacro %}
+
+{% macro empty_state(symbol, title, description='') -%}
+<div class="empty-state">
+    <span class="empty-icon">{{ icon(symbol, 22) }}</span>
+    <strong>{{ title }}</strong>
+    {% if description %}<p>{{ description }}</p>{% endif %}
+    {%- if caller is defined %}{{ caller() }}{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro flash_notice(tone, symbol) -%}
+<div class="notice notice--{{ tone }}" role="{{ 'status' if tone == 'success' else 'alert' }}">
+    {{ icon(symbol, 19) }}
+    <div>{{ caller() }}</div>
+    <button class="icon-button notice-dismiss" type="button" aria-label="Fermer le message" data-dismiss-notice hidden>{{ icon('close', 15) }}</button>
+</div>
+{%- endmacro %}

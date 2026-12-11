@@ -1,76 +1,104 @@
-let currentDate = new Date();
-// The agenda template supplies event data as a JSON script element.
-const rawEvents = JSON.parse(document.getElementById('agenda-events').textContent);
+(() => {
+    const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Paris", dateStyle: "short" });
+    const timeFormat = new Intl.DateTimeFormat("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" });
+    const monthFormat = new Intl.DateTimeFormat("fr-FR", { timeZone: "UTC", month: "long", year: "numeric" });
+    const dateFormat = new Intl.DateTimeFormat("fr-FR", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" });
+    const monthHeading = document.getElementById("monthYear");
+    const calendar = document.getElementById("calendarGrid");
+    const list = document.getElementById("agenda-list");
+    const empty = document.getElementById("agenda-empty");
+    const [todayYear, todayMonth] = dayFormat.format(new Date()).split("-").map(Number);
+    let year = todayYear;
+    let month = todayMonth - 1;
 
-function parisDay(iso) {
-    const parts = new Intl.DateTimeFormat('fr-FR', {
-        timeZone: 'Europe/Paris',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    }).formatToParts(new Date(iso));
-    const value = function(type) {
-        return parts.find(function(part) { return part.type === type; }).value;
-    };
-    return value('year') + '-' + value('month') + '-' + value('day');
-}
-
-function renderCalendar() {
-    const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
-
-    const formatter = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' });
-    document.getElementById('monthYear').textContent = formatter.format(new Date(year, month, 1));
-
-    const firstDay = new Date(year, month, 1).getDay();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const grid = document.getElementById('calendarGrid');
-    grid.innerHTML = '';
-
-    let startOffset = firstDay === 0 ? 6 : firstDay - 1;
-    for(let i=0; i<startOffset; i++) {
-        const empty = document.createElement('div');
-        empty.className = 'day-cell day-empty';
-        grid.appendChild(empty);
+    const eventsByDay = new Map();
+    const events = JSON.parse(document.getElementById("agenda-events").textContent);
+    for (const event of events) {
+        const when = new Date(event.iso_start);
+        const day = dayFormat.format(when);
+        if (!eventsByDay.has(day)) eventsByDay.set(day, []);
+        eventsByDay.get(day).push({ ...event, when });
     }
 
-    for(let d=1; d<=daysInMonth; d++) {
-        const monthStr = String(month + 1).padStart(2, '0');
-        const dayStr = String(d).padStart(2, '0');
-        const dateString = year + '-' + monthStr + '-' + dayStr;
-        const cell = document.createElement('div');
-        cell.className = 'day-cell';
-        const num = document.createElement('div');
-        num.className = 'day-num';
-        num.textContent = String(d);
-        cell.appendChild(num);
+    function eventRow(event, showStatus) {
+        const row = document.createElement("div");
+        row.className = "event-block " + ({ "terminé": "c-termine", "en cours": "c-encours" }[event.status] || "c-avenir");
+        const time = document.createElement("time");
+        time.className = "event-time";
+        time.dateTime = event.iso_start;
+        time.textContent = timeFormat.format(event.when);
+        const title = document.createElement("span");
+        title.textContent = event.summary;
+        row.append(time, title);
+        if (showStatus) {
+            const status = document.createElement("small");
+            status.className = "event-status";
+            status.textContent = event.status;
+            row.append(status);
+        } else {
+            row.setAttribute("aria-label", `${time.textContent}, ${event.summary}, ${event.status}`);
+        }
+        return row;
+    }
 
-        rawEvents.forEach(ev => {
-            if(parisDay(ev.iso_start) !== dateString) return;
-            let cssClass = 'c-avenir';
-            if(ev.status === 'terminé') cssClass = 'c-termine';
-            if(ev.status === 'en cours') cssClass = 'c-encours';
-            const eventDate = new Date(ev.iso_start);
-            const timeStr = eventDate.toLocaleTimeString('fr-FR', {hour: '2-digit', minute:'2-digit'});
-            const block = document.createElement('div');
-            block.className = 'event-block ' + cssClass;
-            const time = document.createElement('span');
-            time.style.opacity = '0.65';
-            time.style.marginRight = '3px';
-            time.textContent = timeStr;
-            const label = document.createElement('span');
-            label.textContent = ev.summary;
-            block.appendChild(time);
-            block.appendChild(label);
-            cell.appendChild(block);
+    function renderCalendar() {
+        const first = new Date(Date.UTC(year, month, 1));
+        const count = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+        monthHeading.textContent = monthFormat.format(first);
+        const cells = document.createDocumentFragment();
+        const days = document.createDocumentFragment();
+        const offset = (first.getUTCDay() + 6) % 7;
+        for (let index = 0; index < offset; index++) {
+            const spacer = document.createElement("div");
+            spacer.className = "day-cell day-empty";
+            spacer.setAttribute("aria-hidden", "true");
+            cells.append(spacer);
+        }
+        const today = dayFormat.format(new Date());
+        let hasEvents = false;
+        for (let day = 1; day <= count; day++) {
+            const date = new Date(Date.UTC(year, month, day));
+            const key = date.toISOString().slice(0, 10);
+            const matches = eventsByDay.get(key) || [];
+            const cell = document.createElement("div");
+            cell.className = key === today ? "day-cell day-today" : "day-cell";
+            const dayNumber = document.createElement("time");
+            dayNumber.className = "day-num";
+            dayNumber.dateTime = key;
+            dayNumber.textContent = day;
+            cell.append(dayNumber);
+            if (matches.length) {
+                hasEvents = true;
+                const group = document.createElement("section");
+                group.className = "agenda-day";
+                const heading = document.createElement("h3");
+                heading.textContent = dateFormat.format(date);
+                group.append(heading);
+                for (const event of [...matches].sort((a, b) => a.when - b.when)) {
+                    cell.append(eventRow(event, false));
+                    group.append(eventRow(event, true));
+                }
+                days.append(group);
+            }
+            cells.append(cell);
+        }
+        calendar.replaceChildren(cells);
+        list.replaceChildren(days);
+        empty.hidden = hasEvents;
+    }
+
+    for (const button of document.querySelectorAll("[data-agenda-month]")) {
+        button.addEventListener("click", () => {
+            const next = new Date(Date.UTC(year, month + Number(button.dataset.agendaMonth), 1));
+            year = next.getUTCFullYear();
+            month = next.getUTCMonth();
+            renderCalendar();
         });
-        grid.appendChild(cell);
     }
-}
-
-function changeMonth(delta) {
-    currentDate.setMonth(currentDate.getMonth() + delta);
+    document.querySelector("[data-agenda-today]").addEventListener("click", () => {
+        year = todayYear;
+        month = todayMonth - 1;
+        renderCalendar();
+    });
     renderCalendar();
-}
-
-renderCalendar();
+})();

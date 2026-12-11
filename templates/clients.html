@@ -1,64 +1,89 @@
 {% extends "base.html" %}
 {% from "_client_fields.html" import client_fields %}
+{% from "_ui.html" import icon, empty_state %}
 
 {% block scripts %}
 <script defer src="{{ url_for('static', filename='clients.js') }}"></script>
 {% endblock %}
 
 {% block content %}
-<h2>👥 Base Élèves</h2>
+<header class="page-heading">
+    <div><h1 tabindex="-1">Clients</h1><p>Gérez les fiches élèves, leurs tarifs et leurs coordonnées de facturation.</p></div>
+    <button class="btn" type="button" aria-haspopup="dialog" aria-controls="client-editor" data-new-client>{{ icon('plus', 18) }} Nouveau client</button>
+</header>
 
-<div class="card" style="background: #eef7ff; border: 1px solid #b6d4fe;">
-    <h3 style="margin-top: 0; font-size: 16px; color: #0056b3;">Ajouter / Modifier un élève</h3>
+<section class="card" aria-labelledby="client-list-title">
+    <div class="panel-heading">
+        <div><h2 id="client-list-title">Répertoire</h2><p id="client-count" role="status">{{ students | length }} {{ 'fiche' if students | length == 1 else 'fiches' }}</p></div>
+        {% if students %}
+            <div class="clients-toolbar">
+                <label for="client-filter" class="visually-hidden">Rechercher un client</label>
+                <input type="search" id="client-filter" placeholder="Rechercher un client" autocomplete="off">
+            </div>
+        {% endif %}
+    </div>
+    {% if students %}
+        <div class="client-list">
+        {% for nom, data in students.items() %}
+            <article class="client-entry" data-client-name="{{ nom }} {{ data.parent }}">
+                <div>
+                    <h3><span class="avatar" aria-hidden="true">{{ nom[:1] | upper }}</span>{{ nom.title() }} <span class="badge badge-accent">{{ '%.2f' | format(data.tarif) | replace('.', ',') }} €/h</span></h3>
+                    {% if data.parent %}<p>Contact de facturation · {{ data.parent }}</p>{% endif %}
+                    {% if data.adresse %}<p>{{ data.adresse }}</p>{% endif %}
+                    {% if client_invoices[nom] %}
+                        <details>
+                            <summary>Historique des factures · {{ client_invoices[nom] | length }}</summary>
+                            <ul class="archive-list">
+                            {% for file in client_invoices[nom] %}
+                                <li>
+                                    <a href="{{ url_for('view_file', filename=file) }}" target="_blank" rel="noopener">{{ icon('file', 16) }} {{ file }}</a>
+                                    <form action="{{ url_for('delete_file') }}" method="POST" data-confirm="Supprimer cette facture ?">
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                        <input type="hidden" name="filename" value="{{ file }}">
+                                        <button type="submit" class="icon-button delete-icon" aria-label="Supprimer la facture">{{ icon('trash', 18) }}</button>
+                                    </form>
+                                </li>
+                            {% endfor %}
+                            </ul>
+                        </details>
+                    {% endif %}
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn-edit" aria-haspopup="dialog" aria-controls="client-editor" data-edit-client
+                            data-nom="{{ nom }}" data-display-name="{{ nom.title() }}" data-tarif="{{ data.tarif }}"
+                            data-parent="{{ data.parent }}" data-adresse="{{ data.adresse }}">
+                        {{ icon('edit', 16) }} Modifier
+                    </button>
+                    <form action="{{ url_for('delete_client') }}" method="POST" data-confirm="Supprimer définitivement cette fiche client ?">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <input type="hidden" name="eleve" value="{{ nom }}">
+                        <button type="submit" class="icon-button delete-icon" aria-label="Supprimer la fiche de {{ nom.title() }}">{{ icon('trash', 18) }}</button>
+                    </form>
+                </div>
+            </article>
+        {% endfor %}
+        </div>
+        <p id="client-empty" class="muted" hidden>Aucune fiche ne correspond à la recherche.</p>
+    {% else %}
+        {% call empty_state('people', 'Aucun client enregistré', 'Ajoutez une fiche avec le nom de l’élève tel qu’il apparaît dans votre agenda.') %}
+            <button class="btn-edit" type="button" aria-haspopup="dialog" aria-controls="client-editor" data-new-client>{{ icon('plus', 17) }} Créer une fiche</button>
+        {% endcall %}
+    {% endif %}
+</section>
+
+<dialog id="client-editor" class="client-editor" aria-labelledby="client-editor-title">
+    <div class="dialog-heading">
+        <h2 id="client-editor-title">Nouveau client</h2>
+        <button type="button" class="icon-button" aria-label="Fermer" data-close-editor>{{ icon('close', 19) }}</button>
+    </div>
     <form action="{{ url_for('save_client') }}" method="POST">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" id="form-original" name="original" value="">
         {{ client_fields("form") }}
-        <button type="submit" class="btn" style="padding: 12px; font-size: 15px;">Enregistrer la fiche</button>
-        <button type="button" class="btn-edit" onclick="resetClientForm()">Nouvelle fiche</button>
+        <div class="form-actions">
+            <button type="submit" class="btn">{{ icon('check', 18) }} Enregistrer la fiche</button>
+            <button type="button" class="btn-edit" data-close-editor>Annuler</button>
+        </div>
     </form>
-</div>
-
-{% for nom, data in students.items() %}
-<div class="card">
-    <div style="font-weight: 700; font-size: 18px; margin-bottom: 5px;">{{ nom.title() }}</div>
-    <div style="font-size: 14px; color: #3a3a3c;">
-        Tarif : {{ data.tarif }} €/h<br>
-        {% if data.parent %}Contact : {{ data.parent }}<br>{% endif %}
-        {% if data.adresse %}Adresse : {{ data.adresse }}{% endif %}
-    </div>
-
-    {% if client_invoices[nom] %}
-        <div class="section-title">Historique des factures</div>
-        <ul class="archive-list" style="margin-top: 5px;">
-        {% for file in client_invoices[nom] %}
-            <li>
-                <a href="{{ url_for('view_file', filename=file) }}" target="_blank" style="font-size: 14px;">📄 {{ file }}</a>
-                <form action="{{ url_for('delete_file') }}" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer la facture de {{ nom.title() }} ?');">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                    <input type="hidden" name="filename" value="{{ file }}">
-                    <button type="submit" class="delete-icon" title="Supprimer">🗑️</button>
-                </form>
-            </li>
-        {% endfor %}
-        </ul>
-    {% endif %}
-
-    <div class="action-group" style="align-items: center;">
-        <button type="button" class="btn-edit" style="flex: 1;"
-                onclick="editClient(this)"
-                data-nom="{{ nom }}"
-                data-tarif="{{ data.tarif }}"
-                data-parent="{{ data.parent }}"
-                data-adresse="{{ data.adresse }}">
-            ✏️ Modifier
-        </button>
-        <form action="{{ url_for('delete_client') }}" method="POST" style="margin: 0;" onsubmit="return confirm('Supprimer définitivement la fiche de {{ nom.title() }} ?');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="hidden" name="eleve" value="{{ nom }}">
-            <button type="submit" class="delete-icon" style="font-size: 20px; padding: 10px;" title="Supprimer">🗑️</button>
-        </form>
-    </div>
-</div>
-{% endfor %}
+</dialog>
 {% endblock %}

@@ -20,6 +20,7 @@ APP_PASSWORD=replace-this-with-your-password
 SECRET_KEY=replace-this-with-a-random-persistent-secret
 ```
 
+
 ```sh
 python app.py
 ```
@@ -153,6 +154,15 @@ The reset removes clients, PDF archives, billing history, the invoice counter, c
 - [billing.py](agendatobill/billing.py) handles student matching, Paris time, recurring events and invoice filenames. A title such as `Cours Camille Martin` matches a student record named `Camille Martin`. Unknown or ambiguous names require a matching record before invoicing.
 - [pdf_generator.py](agendatobill/pdf_generator.py) generates PDF invoices, assigns numbers and updates the monthly summary. Edit `generate_pdf_invoice()` to change the PDF wording or issuer details.
 - [models.py](agendatobill/models.py) defines how students, invoices, billed lessons and the calendar cache are stored. [database.py](agendatobill/database.py) chooses the database, prepares its schema and imports legacy files at startup.
+
+### Interface and design system
+
+The interface uses Flask and Jinja for the first render, with native JavaScript for interactions. Each page keeps its existing Flask endpoints, workspace URLs and form validation. The Render build continues to install Python dependencies and serve static files without a frontend build step.
+
+- [tokens.css](static/tokens.css) defines semantic colors, type, spacing, radii, shadows and motion. [app.css](static/app.css) defines the shared buttons, fields, panels, tables and responsive layouts. [templates/_ui.html](templates/_ui.html) contains shared markup, and [icons.svg](static/icons.svg) is the local icon sprite.
+- [base.html](templates/base.html) provides a collapsible desktop navigation, a bottom navigation on phones and the active workspace. [shell.js](static/shell.js) handles theme preferences, dismissible messages and quick access with Cmd/Ctrl + K. Light, dark and system preferences are saved in the current browser. Reduced motion follows the operating system preference.
+- **Factures** shows the amount billed for the current month using the existing summary by lesson date, the billing queue, calendar changes and archived documents. The six-month chart appears when the summary contains data. Its values describe invoiced amounts, independently of payment status. The server still checks the calendar revision and calculates the final invoice.
+- **Agenda** uses a month grid on larger screens and a dated list on phones. **Clients** keeps the existing save route in a side panel. **Réglages** shows the active source and saved connections. The login page uses the same design system and keeps workspace switching and Google sign-in.
 
 To trace invoice generation, follow the `/generate` route in `app.py` to `process_events()` in `pdf_generator.py`. Each invoice and its billed-event marker are committed together. On **Factures**, use **Associer ou créer un client** when a course title has no unique match. Choose an existing record or create one with the same fields as **Clients**. Both actions return to the course for review. The choice is saved for that occurrence, and invoicing uses the selected record’s current rate.
 

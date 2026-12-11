@@ -1,29 +1,42 @@
 {% extends "base.html" %}
-
+{% from "_ui.html" import icon %}
 {% block scripts %}
 <script defer src="{{ url_for('static', filename='agenda.js') }}"></script>
 {% endblock %}
 
 {% block content %}
-<h2>📅 Mon Agenda</h2>
-<div class="card" style="padding: 15px 10px;">
+<header class="page-heading">
+    <div><h1 tabindex="-1">Agenda</h1><p>Consultez les cours importés et repérez ceux qui sont terminés.</p></div>
+    <div class="form-actions">
+        <a class="btn-edit" href="{{ url_for('agenda') }}" data-sync-link>{{ icon('refresh', 18) }} <span>Synchroniser</span></a>
+        <a class="btn" href="{{ url_for('index', _anchor='billing-queue') }}">{{ icon('file', 18) }} Voir les cours à facturer</a>
+    </div>
+</header>
+
+<section class="card" aria-labelledby="monthYear">
     <div class="calendar-header">
-        <button class="calendar-btn" onclick="changeMonth(-1)">Précédent</button>
-        <div id="monthYear" class="calendar-title"></div>
-        <button class="calendar-btn" onclick="changeMonth(1)">Suivant</button>
+        <div>
+            <h2 id="monthYear" class="calendar-title" aria-live="polite">Mois en cours</h2>
+            <span class="badge {{ 'badge-success' if calendar_ready else 'badge-warning' }}">{{ icon('refresh', 14) }} {{ provider_label }} · {{ 'Synchronisé' if calendar_ready else 'Synchronisation à vérifier' }}</span>
+        </div>
+        <div class="calendar-actions" aria-label="Choisir le mois">
+            <button type="button" class="btn-edit" data-agenda-today>Aujourd’hui</button>
+            <button type="button" class="icon-button" data-agenda-month="-1" aria-label="Mois précédent" title="Mois précédent">{{ icon('left', 20) }}</button>
+            <button type="button" class="icon-button" data-agenda-month="1" aria-label="Mois suivant" title="Mois suivant">{{ icon('right', 20) }}</button>
+        </div>
     </div>
-    <div class="calendar-grid">
-        <div class="day-name">Lun</div><div class="day-name">Mar</div><div class="day-name">Mer</div>
-        <div class="day-name">Jeu</div><div class="day-name">Ven</div><div class="day-name">Sam</div><div class="day-name">Dim</div>
+    <p id="agenda-empty" class="muted" hidden>Aucun cours affiché pour ce mois.</p>
+    <div class="calendar-month">
+        <div class="calendar-grid" aria-hidden="true">
+            <div class="day-name">Lun.</div><div class="day-name">Mar.</div><div class="day-name">Mer.</div>
+            <div class="day-name">Jeu.</div><div class="day-name">Ven.</div><div class="day-name">Sam.</div><div class="day-name">Dim.</div>
+        </div>
+        <div id="calendarGrid" class="calendar-grid calendar-days"></div>
     </div>
-    <div id="calendarGrid" class="calendar-grid"></div>
-</div>
-
-<div style="display: flex; justify-content: center; gap: 15px; font-size: 11px; margin-bottom: 20px; font-weight: 600;">
-    <div style="display: flex; align-items: center; gap: 5px;"><div style="width: 10px; height: 10px; background: #d4edda; border-radius: 2px;"></div> Terminé</div>
-    <div style="display: flex; align-items: center; gap: 5px;"><div style="width: 10px; height: 10px; background: #fff3cd; border-radius: 2px;"></div> En cours</div>
-    <div style="display: flex; align-items: center; gap: 5px;"><div style="width: 10px; height: 10px; background: #cce5ff; border-radius: 2px;"></div> À venir</div>
-</div>
-
+    <div id="agenda-list" class="agenda-list"></div>
+    <div class="calendar-legend" aria-label="Statuts">
+        <span class="c-termine">Terminé</span><span class="c-encours">En cours</span><span class="c-avenir">À venir</span>
+    </div>
+</section>
 <script id="agenda-events" type="application/json">{{ agenda_events | tojson }}</script>
 {% endblock %}

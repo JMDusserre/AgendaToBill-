@@ -1,14 +1,16 @@
 {% extends "base.html" %}
+{% from "_ui.html" import icon %}
 
 {% macro amount(value, missing) %}
     {% if value is none %}{{ missing }}{% else %}{{ '%.2f' | format(value) | replace('.', ',') }} €{% endif %}
 {% endmacro %}
 
 {% block content %}
-<a href="{{ url_for('index') }}">Retour aux factures</a>
-<h2>{{ 'Préparer un avoir' if alert.cancelled else 'Corriger la facture' }}</h2>
-<section class="card">
-    <h3>{{ alert.title }}</h3>
+<a href="{{ url_for('index', _anchor='issued-lesson-changes') }}" class="breadcrumb-link">{{ icon('back', 17) }} Retour aux factures</a>
+<header class="page-heading">
+    <div><h1 tabindex="-1">{{ 'Préparer un avoir' if alert.cancelled else 'Corriger la facture' }}</h1><p>{{ alert.title }}</p></div>
+</header>
+<section class="card correction-card" aria-label="Données de la facture">
     {% if alert.cancelled %}
         <p><strong>Cours annulé</strong></p>
     {% else %}
@@ -18,23 +20,28 @@
         </p>
         <p>{{ 'Date du cours' if alert.current.date == alert.original.date else 'Nouvelle date' }} · {{ alert.current.date }}</p>
     {% endif %}
-    <dl>
+    <dl class="correction-summary">
+        <div>
         <dt>Facture d’origine{% if alert.invoice_number %} n° {{ alert.invoice_number }}{% endif %}</dt>
         <dd>
             {{ alert.original.date or 'Date du cours indisponible' }} ·
             {% if alert.original.duration %}{{ alert.original.duration | replace('.', ',') }} h{% else %}Durée indisponible{% endif %} ·
             {{ amount(original_amount, 'Montant indisponible') }}
-            <a href="{{ url_for('view_file', filename=alert.filename) }}">Ouvrir le PDF original</a>
+            <a href="{{ url_for('view_file', filename=alert.filename) }}" target="_blank" rel="noopener">Ouvrir le PDF original</a>
         </dd>
+        </div>
         {% if proposed_amount is not none %}
+            <div>
             <dt>Montant proposé</dt>
-            <dd><strong>{{ amount(proposed_amount, '') }}</strong></dd>
+            <dd class="correction-amount">{{ amount(proposed_amount, '') }}</dd>
+            </div>
         {% endif %}
     </dl>
 </section>
 
 {% if can_confirm %}
-<section class="card" aria-label="Confirmer la correction">
+<section class="card correction-card" aria-labelledby="correction-confirmation">
+    <h2 id="correction-confirmation">Confirmer la correction</h2>
     <form method="post" action="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="calendar_revision" value="{{ calendar_revision }}">
@@ -43,7 +50,7 @@
         <div class="form-group">
             {% if proposed_amount is none %}
                 <input type="hidden" name="use_custom_amount" value="1">
-                <p>Les données d’origine ne permettent pas de calculer un montant fiable. Saisis le montant corrigé.</p>
+                <p class="correction-help">Les données d’origine ne permettent pas de calculer un montant fiable. Saisis le montant corrigé.</p>
             {% else %}
                 <label class="correction-custom-option">
                     <input type="checkbox" name="use_custom_amount" value="1" {% if use_custom_amount %}checked{% endif %}>
@@ -70,11 +77,12 @@
                 Oui, émettre la correction</label>
             <label><input type="radio" name="decision" value="no" required> Non, revenir aux factures</label>
         </fieldset>
-        <button type="submit" class="btn">Valider mon choix</button>
+        <button type="submit" class="btn">{{ icon('check', 18) }} Valider mon choix</button>
     </form>
 </section>
 {% else %}
-<section class="card">
+<section class="card correction-card" aria-labelledby="correction-preparation">
+    <h2 id="correction-preparation">Préparer le document</h2>
     {% if not alert.cancelled %}
         {% if not alert.original.complete %}
             <p class="warning">Les données de la facture d’origine doivent être vérifiées.</p>
@@ -106,7 +114,7 @@
 {% endif %}
 
 {% if steps %}
-    <section class="card" aria-labelledby="invoice-correction-preview">
+    <section class="card correction-card" aria-labelledby="invoice-correction-preview">
         <h3 id="invoice-correction-preview">Aperçu de la correction</h3>
         {% if not alert.cancelled and case == 'test' %}
             <p>Montant corrigé · {{ amount(corrected_amount, 'À confirmer') }}</p>
