@@ -53,6 +53,12 @@ def record_linked_lesson(event, filename):
     _new_issued_lesson(event, filename, _read_archive(filename))
 
 
+def record_corrected_lesson(row, filename, schedule):
+    """Compare future changes with the invoice that now applies to the occurrence."""
+    row.filename = filename
+    _write_original(row, schedule)
+
+
 def tracked_occurrences():
     """Return lookup information for the last known occurrence of each issued lesson."""
     return [

@@ -97,7 +97,7 @@
                             {% else %}Ouvrir le PDF original · {{ alert.filename }}{% endif %}
                         </a>
                         <a class="btn-edit" href="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
-                            Préparer une correction
+                            {{ 'Préparer un avoir' if alert.cancelled else 'Corriger la facture' }}
                         </a>
                     </div>
                 </li>
@@ -208,11 +208,18 @@
                         {% endif %}
                         <span style="font-size: 14px; color: #007AFF; word-break: break-all;">📄 {{ item.filename }}</span>
                     </a>
+                    {% if item.correction %}
+                        {% set label, related = item.correction %}
+                        <a class="row-note" href="{{ url_for('view_file', filename=related) }}" target="_blank" rel="noopener">
+                            {{ label }} · {{ 'Ouvrir la nouvelle facture' if label in ('Créditée', 'Remplacée') else 'Ouvrir la facture d’origine' }}
+                        </a>
+                    {% else %}
                     <form action="{{ url_for('delete_file') }}" method="POST" style="margin:0;" onsubmit="return confirm('Supprimer ce fichier définitivement ?');">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <input type="hidden" name="filename" value="{{ item.filename }}">
                         <button type="submit" class="delete-icon" title="Supprimer">🗑️</button>
                     </form>
+                    {% endif %}
                 </li>
             {% endfor %}
             </ul>

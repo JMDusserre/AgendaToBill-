@@ -120,6 +120,25 @@ th, td {
     margin-bottom: 15px;
 }
 
+.correction-duration {
+    font-size: 1.25rem;
+}
+
+.correction-decision {
+    border: 1px solid #c7c7cc;
+    border-radius: 8px;
+    margin: 0 0 15px;
+    padding: 10px 12px;
+}
+
+.correction-decision legend {
+    font-weight: 600;
+}
+
+.correction-decision label {
+    padding: 6px 0;
+}
+
 label {
     display: block;
     font-size: 14px;

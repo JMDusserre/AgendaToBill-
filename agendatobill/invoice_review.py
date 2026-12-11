@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 
 from agendatobill.billing import STABLE_KEY_PREFIX, fold_name
-from agendatobill.models import InvoiceDocument, InvoiceReview, LegacyInvoiceMatch, db
+from agendatobill.models import InvoiceCorrection, InvoiceDocument, InvoiceReview, LegacyInvoiceMatch, db
 
 
 REVIEW_REQUIRED = "Facturation bloquée : rapprochement ambigu avec une facture historique. Vérifie les archives."
@@ -29,6 +29,9 @@ class InvoiceHistory:
         documents = db.session.execute(
             select(InvoiceDocument.filename, InvoiceDocument.invoice_number, InvoiceDocument.event_key)
             .where(func.lower(InvoiceDocument.filename).endswith(".pdf"))
+            .where(InvoiceDocument.filename.not_in(
+                select(InvoiceCorrection.credit_filename).where(InvoiceCorrection.credit_filename.is_not(None))
+            ))
             .order_by(InvoiceDocument.invoice_number.desc().nulls_last(), InvoiceDocument.filename)
         ).all()
         by_filename = {invoice.filename: invoice for invoice in documents}
@@ -47,7 +50,7 @@ class InvoiceHistory:
             if not match.confirmed:
                 self.conflicts[match.event_key] = {invoice.filename for invoice in invoices}
             elif invoices:
-                self.links[match.event_key] = invoices[0]
+                self.links.setdefault(match.event_key, invoices[0])
                 self.claimed.update(invoice.filename for invoice in invoices)
 
         self.distinct = set()
@@ -56,7 +59,7 @@ class InvoiceHistory:
             if invoice is None:
                 continue
             if review.linked:
-                self.links[review.event_key] = invoice
+                self.links.setdefault(review.event_key, invoice)
                 self.claimed.add(review.filename)
             else:
                 self.distinct.add((review.event_key, review.filename))

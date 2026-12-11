@@ -23,7 +23,7 @@ from flask import (
     session,
     url_for,
 )
-from sqlalchemy import delete
+from sqlalchemy import delete, or_
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.serving import WSGIRequestHandler
@@ -55,13 +55,21 @@ from agendatobill.calendar_sources import (
 from agendatobill.calendar_sync import CalendarError
 from agendatobill.database import database_uri, initialize_database
 from agendatobill.google_oauth import GoogleRequestError
-from agendatobill.invoice_corrections import CORRECTION_CASES, correction_steps, parse_corrected_amount
+from agendatobill.invoice_corrections import (
+    CORRECTION_CASES,
+    correction_steps,
+    issue_correction,
+    lesson_available_for_correction,
+    parse_corrected_amount,
+    suggested_amount,
+)
 from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
 from agendatobill.issued_lessons import lesson_alerts, record_linked_lesson
 from agendatobill.models import (
     BILLING_SNAPSHOT_KEY,
     RAW_EVENTS_KEY,
     EventClientAssignment,
+    InvoiceCorrection,
     InvoiceDocument,
     InvoiceReview,
     InvoicedEvent,
@@ -245,6 +253,17 @@ def list_archives_with_info(search_query=""):
         documents = [doc for doc in documents if search_query in doc.filename.lower()]
 
     students = students_map()
+    corrections = {}
+    issued_corrections = InvoiceCorrection.query.all()
+    for correction in issued_corrections:
+        corrections[correction.replacement_filename] = (
+            "Nouvelle facture" if correction.credit_filename else "Facture rectificative", correction.original_filename,
+        )
+        if correction.credit_filename:
+            corrections[correction.credit_filename] = ("Avoir intégral", correction.original_filename)
+    for correction in issued_corrections:
+        label = "Créditée" if correction.credit_filename else "Remplacée"
+        corrections[correction.original_filename] = (label, correction.replacement_filename)
     groups = []
     by_month = {}
 
@@ -274,6 +293,7 @@ def list_archives_with_info(search_query=""):
         by_month[label]["files"].append({
             "filename": filename,
             "student": student_display,
+            "correction": corrections.get(filename),
         })
 
     totals = urssaf_totals()
@@ -487,7 +507,7 @@ def delete_client():
 def delete_file():
     filename = request.form.get("filename")
     if safe_filename(filename):
-        document = db.session.get(InvoiceDocument, filename)
+        document = db.session.get(InvoiceDocument, filename, with_for_update=True)
         if document is not None:
             was_invoice = document.filename.lower().endswith(".pdf")
             if was_invoice:
@@ -496,6 +516,15 @@ def delete_file():
                 except pdf_generator.InvoiceNumberingError as exc:
                     db.session.rollback()
                     flash(str(exc), "warning")
+                    return redirect_back(url_for("index"))
+                correction = InvoiceCorrection.query.filter(or_(
+                    InvoiceCorrection.original_filename == filename,
+                    InvoiceCorrection.replacement_filename == filename,
+                    InvoiceCorrection.credit_filename == filename,
+                )).first()
+                if correction is not None:
+                    db.session.rollback()
+                    flash("Ce PDF fait partie d’une correction et doit rester dans les archives.", "warning")
                     return redirect_back(url_for("index"))
             billed = db.session.get(InvoicedEvent, document.event_key) if document.event_key else None
             if billed is not None:
@@ -584,7 +613,55 @@ def flash_existing_invoice(keys):
         flash(invoice.filename, "existing_invoice")
 
 
+def confirm_invoice_correction(event_key, case, amount_input):
+    if case not in ("unpaid", "paid"):
+        raise ValueError("Indique si la facture a déjà été réglée.")
+    amount = parse_corrected_amount(amount_input)
+    if amount is None:
+        raise ValueError("Vérifie le montant corrigé avant de valider.")
+
+    revision = request.form.get("calendar_revision")
+    if revision != current_connection().revision:
+        raise CalendarError(CALENDAR_CHANGED)
+    sync = sync_active_calendar()
+    if sync.revision != revision:
+        raise CalendarError(sync.notices[-1] if sync.notices else CALENDAR_CHANGED)
+    if not lock_calendar_revision(revision):
+        raise CalendarError(CALENDAR_CHANGED)
+
+    filename = issue_correction(event_key, request.form.get("invoice_filename"), case, amount)
+    db.session.commit()
+    return filename
+
+
 def prepare_invoice_correction(event_key):
+    case = request.form.get("case", "")
+    decision = request.form.get("decision", "")
+    amount_input = request.form.get("corrected_amount", "")
+    error = None
+    if decision == "no":
+        return redirect(url_for("index", _anchor="issued-lesson-changes"))
+    if decision == "yes":
+        try:
+            filename = confirm_invoice_correction(event_key, case, amount_input)
+        except CalendarError as exc:
+            db.session.rollback()
+            flash(str(exc), "warning")
+            return redirect(url_for("index", _anchor="issued-lesson-changes"))
+        except (ValueError, pdf_generator.InvoiceNumberingError, pdf_generator.InvoiceIssuerError) as exc:
+            db.session.rollback()
+            error = str(exc)
+        except SQLAlchemyError:
+            db.session.rollback()
+            error = "La correction n’a pas pu être enregistrée. Réessaie."
+        else:
+            if not pdf_generator.try_refresh_urssaf_recap():
+                flash(pdf_generator.RECAP_FAILED, "warning")
+            flash(filename, "corrected_invoice")
+            return redirect(url_for("index"))
+    elif decision:
+        abort(400)
+
     alert = next((alert for alert in lesson_alerts() if alert.event_key == event_key), None)
     if alert is None:
         abort(404)
@@ -593,12 +670,16 @@ def prepare_invoice_correction(event_key):
         abort(404)
     amount = pdf_generator.amount_in_pdf_bytes(invoice.content)
     original_amount = Decimal(str(amount)) if amount is not None else None
-    case = request.form.get("case", "")
-    amount_input = request.form.get("corrected_amount", "")
-    corrected_amount = Decimal("0") if alert.cancelled else None
-    error = None
+    corrected_amount = Decimal("0") if alert.cancelled else suggested_amount(alert.original, alert.current, original_amount)
+    if request.method == "GET" and corrected_amount is not None:
+        amount_input = format(corrected_amount, ".2f").replace(".", ",")
+    can_confirm = (
+        not alert.cancelled and alert.original.complete
+        and cache_text(BILLING_SNAPSHOT_KEY) != UNAVAILABLE_SNAPSHOT
+        and lesson_available_for_correction(event_key)
+    )
     steps = []
-    if request.method == "POST":
+    if request.method == "POST" and not decision:
         try:
             if case not in CORRECTION_CASES:
                 raise ValueError("Choisis la situation de la facture.")
@@ -612,7 +693,8 @@ def prepare_invoice_correction(event_key):
     return render_template(
         "invoice_correction.html", page="factures", alert=alert, cases=CORRECTION_CASES, case=case,
         original_amount=original_amount, corrected_amount=corrected_amount, amount_input=amount_input,
-        steps=steps, error=error,
+        steps=steps, error=error, can_confirm=can_confirm, decision=decision,
+        calendar_revision=current_connection().revision,
     )
 
 
@@ -743,7 +825,7 @@ def view_file(filename):
 
 
 def urssaf_totals():
-    rows = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
+    rows = pdf_generator.effective_invoices().all()
     totals = {}
     for row in rows:
         moment = pdf_generator.course_moment(row.filename, row.created_at)

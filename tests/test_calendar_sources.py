@@ -15,15 +15,18 @@ from urllib.parse import parse_qs, urlsplit
 from caldav.lib.error import NotFoundError
 from fpdf import FPDF
 from icalendar import Calendar, Event
+from sqlalchemy.exc import SQLAlchemyError
 
 from agendatobill import google_calendar, google_oauth, pdf_generator
 from agendatobill.billing import event_key, lesson_time_slot, paris_date, stable_event_key
 from agendatobill.calendar_sources import current_connection, decrypt_credentials, encrypt_credentials
+from agendatobill.invoice_fields import archived_invoice_schedule, pdf_plain_text
 from agendatobill.models import (
     AGENDA_EVENTS_KEY,
     RAW_EVENTS_KEY,
     CalendarOAuthFlow,
     InvoiceCounter,
+    InvoiceCorrection,
     InvoiceDocument,
     InvoiceReview,
     InvoicedEvent,
@@ -483,6 +486,122 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertEqual(self.issued_pdfs(), original)
         with self.app.app_context():
             self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+
+    def open_duration_correction(self):
+        self.connect_apple()
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        original = self.issued_pdfs()
+        self.move_apple_lesson(2.5)
+        self.client.get("/")
+        path = f"/invoices/correction/{self.apple_key}"
+        fields = {
+            "calendar_revision": self.revision(),
+            "invoice_filename": next(iter(original)),
+            "corrected_amount": "100,00",
+        }
+        return path, fields, original
+
+    def test_declining_a_duration_correction_preserves_the_invoice(self):
+        path, fields, original = self.open_duration_correction()
+        response = self.client.get(path)
+        self.assertIn("Nouvelle durée", response.text)
+        self.assertRegex(response.text, r"2,5\s+heures")
+        self.assertIn('value="100,00"', response.text)
+        self.assertIn('name="decision" value="yes"', response.text)
+        self.assertIn('name="decision" value="no"', response.text)
+        declined = self.post(path, decision="no", **fields)
+        self.assertEqual(declined.location, "/#issued-lesson-changes")
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_confirming_a_duration_correction_issues_one_replacement(self):
+        cell = FPDF.cell
+
+        def cell_without_issue_date(pdf, *args, **kwargs):
+            if not kwargs.get("txt", "").startswith("Date d'émission : "):
+                return cell(pdf, *args, **kwargs)
+
+        # Older PDFs recorded the issue date in metadata only.
+        with mock.patch.object(FPDF, "cell", cell_without_issue_date):
+            path, fields, original = self.open_duration_correction()
+        original_name = fields["invoice_filename"]
+        with self.app.app_context():
+            client = db.session.get(Student, "camille martin")
+            client.parent = "Autre destinataire"
+            client.tarif = 90
+            db.session.commit()
+        response = self.post(path, decision="yes", case="unpaid", **fields)
+        self.assertEqual(response.status_code, 302, response.text)
+        page = self.client.get(response.location).text
+        self.assertIn("Ouvrir la facture mise à jour", page)
+        self.assertIn("100.00 €", page)
+        self.assertNotIn("À vérifier", page)
+        pdfs = self.issued_pdfs()
+        self.assertEqual(len(pdfs), 2)
+        self.assertEqual(pdfs[original_name], original[original_name])
+        amended_name = next(name for name in pdfs if name != original_name)
+        number, document = pdfs[amended_name]
+        self.assertEqual(number, 2)
+        self.assertEqual(archived_invoice_schedule(document).duration, "2.50")
+        self.assertIn("Annule et remplace la facture n° 1 du", pdf_plain_text(document))
+        self.assertIn("Facturé à : Camille Martin", pdf_plain_text(document))
+        self.assertEqual(pdf_generator.amount_in_pdf_bytes(document), 100.0)
+        self.post(path, decision="yes", case="unpaid", **fields)
+        self.post("/generate", event_ids=self.apple_key, calendar_revision=self.revision())
+        self.post("/delete_file", filename=original_name)
+        self.assertEqual(self.issued_pdfs(), pdfs)
+
+    def test_confirming_a_paid_duration_correction_issues_credit_and_new_invoice(self):
+        path, fields, original = self.open_duration_correction()
+        response = self.post(path, decision="yes", case="paid", **fields)
+        self.assertEqual(response.status_code, 302, response.text)
+        page = self.client.get(response.location).text
+        self.assertIn("Avoir intégral", page)
+        self.assertIn("Chiffre d'affaires acté : 100.00 €", page)
+        self.assertNotIn("À vérifier", page)
+        with self.app.app_context():
+            chain = db.session.get(InvoiceCorrection, fields["invoice_filename"])
+            credit = db.session.get(InvoiceDocument, chain.credit_filename)
+            replacement = db.session.get(InvoiceDocument, chain.replacement_filename)
+            recap = db.session.get(InvoiceDocument, pdf_generator.RECAP_FILENAME)
+            self.assertEqual((credit.invoice_number, replacement.invoice_number), (2, 3))
+            self.assertIn("Avoir intégral sur la facture n° 1 du", pdf_plain_text(credit.content))
+            self.assertIn("Suite à l'avoir n° 2 sur la facture n° 1 du", pdf_plain_text(replacement.content))
+            self.assertEqual((credit.montant, replacement.montant), (40.0, 100.0))
+            self.assertIn(b"TOTAL FACTURE : 100.00 EUR", recap.content)
+        self.assertEqual(self.issued_pdfs()[fields["invoice_filename"]], original[fields["invoice_filename"]])
+
+    def test_paid_correction_rolls_back_the_credit_if_the_new_invoice_fails(self):
+        path, fields, original = self.open_duration_correction()
+        generate = pdf_generator.generate_pdf_invoice
+
+        def fail_on_replacement(*args, **kwargs):
+            if kwargs.get("credit"):
+                return generate(*args, **kwargs)
+            raise SQLAlchemyError("Simulated invoice write failure")
+
+        with mock.patch.object(pdf_generator, "generate_pdf_invoice", side_effect=fail_on_replacement):
+            response = self.post(path, decision="yes", case="paid", **fields)
+        self.assertIn("La correction n’a pas pu être enregistrée", response.text)
+        self.assertEqual(self.issued_pdfs(), original)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(InvoiceCounter, 1).last_number, 1)
+            self.assertEqual(InvoiceCorrection.query.count(), 0)
+        self.assertEqual(self.post(path, decision="yes", case="paid", **fields).status_code, 302)
+
+    def test_confirming_after_another_duration_change_or_sync_failure_is_blocked(self):
+        path, fields, original = self.open_duration_correction()
+        self.move_apple_lesson(3)
+        response = self.post(path, decision="yes", case="unpaid", **fields)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("sélection est périmée", self.client.get(response.location).text)
+        self.assertEqual(self.issued_pdfs(), original)
+
+        fields["calendar_revision"] = self.revision()
+        self.apple_calendar.search.side_effect = OSError("Unreachable")
+        response = self.post(path, decision="yes", case="unpaid", **fields)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("synchronisation complète", self.client.get(response.location).text)
+        self.assertEqual(self.issued_pdfs(), original)
 
     def test_confirmed_cancellation_prepares_a_credit_without_another_invoice(self):
         self.connect_apple()

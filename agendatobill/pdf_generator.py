@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from fpdf import FPDF
 from flask import current_app
-from sqlalchemy import func, text, update
+from sqlalchemy import func, select, text, update
 
 from agendatobill.billing import (
     ASSIGNED_CLIENT_MISSING,
@@ -26,6 +26,7 @@ from agendatobill.issued_lessons import record_issued_lesson
 from agendatobill.models import (
     RAW_EVENTS_KEY,
     EventClientAssignment,
+    InvoiceCorrection,
     InvoiceCounter,
     InvoiceDocument,
     InvoicedEvent,
@@ -48,7 +49,7 @@ FRENCH_MONTHS = [
 _AMOUNT_IN_PDF = re.compile(r"Montant total .{0,30}?([0-9]+\.[0-9]{2}) EUR")
 _COURSE_STAMP = re.compile(r"(\d{2})-(\d{2})-(\d{4})(?:_(\d{4}))?")
 _NUMBER_SUFFIX = re.compile(r"_n([0-9]+)(?:_[0-9]+)?\.pdf\Z", re.IGNORECASE)
-_INVOICE_LABEL = re.compile(r"\(Facture n° ([0-9]+)\)\s+Tj\b")
+INVOICE_NUMBER_LABEL = re.compile(r"\((?:Facture|Avoir) n° ([0-9]+)\)\s+Tj\b")
 
 
 class InvoiceNumberingError(Exception):
@@ -108,7 +109,7 @@ def archived_invoice_max():
     highest = 0
     for filename, number, content in archives:
         suffix = _NUMBER_SUFFIX.search(filename)
-        printed = {label.lstrip("0") for label in _INVOICE_LABEL.findall(pdf_plain_text(content))}
+        printed = {label.lstrip("0") for label in INVOICE_NUMBER_LABEL.findall(pdf_plain_text(content))}
         if (
             not isinstance(number, int)
             or number < 1
@@ -178,20 +179,31 @@ def invoice_issuer():
     )
 
 
-def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", adresse="", start=None, end=None, event_key=None):
+def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", adresse="", start=None, end=None,
+                         event_key=None, *, reference=None, replacement=False, credit=False):
     issuer_name, issuer_siren, registration_note, vat_note = invoice_issuer()
     number = next_invoice_number()
+    issued_at = datetime.now(timezone.utc)
     pdf = FPDF()
+    pdf.set_creation_date(issued_at)
     pdf.add_page()
 
+    title = "AVOIR INTEGRAL" if credit else "FACTURE / RECU DE COURS"
+    if replacement:
+        title = "FACTURE RECTIFICATIVE"
     pdf.set_font("Helvetica", style="B", size=16)
-    pdf.cell(200, 10, txt="FACTURE / RECU DE COURS", ln=True, align="C")
+    pdf.cell(200, 10, txt=title, ln=True, align="C")
     pdf.ln(4)
     pdf.set_font("Helvetica", style="B", size=12)
-    pdf.cell(200, 8, txt=pdf_text(f"Facture n° {number}"), ln=True, align="C")
+    number_label = "Avoir" if credit else "Facture"
+    pdf.cell(200, 8, txt=pdf_text(f"{number_label} n° {number}"), ln=True, align="C")
     pdf.ln(6)
 
     pdf.set_font("Helvetica", size=11)
+    pdf.cell(200, 6, txt=pdf_text(f"Date d'émission : {paris_date(issued_at)}"), ln=True)
+    if reference:
+        pdf.cell(200, 6, txt=pdf_text(reference), ln=True)
+        pdf.ln(4)
     pdf.cell(200, 6, txt=pdf_text(f"Prestataire : {issuer_name}"), ln=True)
     pdf.cell(200, 6, txt=pdf_text(f"SIREN : {issuer_siren}"), ln=True)
     if registration_note:
@@ -216,13 +228,15 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
     pdf.ln(10)
 
     pdf.set_font("Helvetica", style="B", size=14)
-    pdf.cell(200, 10, txt=pdf_text(f"Montant total à régler : {montant:.2f} EUR"), ln=True)
+    total_label = "Montant total de l'avoir" if credit else "Montant total à régler"
+    pdf.cell(200, 10, txt=pdf_text(f"{total_label} : {montant:.2f} EUR"), ln=True)
     pdf.ln(5)
 
     pdf.set_font("Helvetica", style="I", size=10)
     if vat_note:
         pdf.cell(200, 6, txt=pdf_text(vat_note), ln=True)
-    pdf.cell(200, 6, txt=pdf_text("Paiement à réception par virement bancaire ou espèces."), ln=True)
+    if not credit:
+        pdf.cell(200, 6, txt=pdf_text("Paiement à réception par virement bancaire ou espèces."), ln=True)
 
     if start is not None and end is not None:
         filename = invoice_basename(client_name, start, end)
@@ -230,6 +244,8 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
         safe_name = client_name.replace(" ", "_").replace("/", "-")
         safe_date = date_str.replace("/", "-")
         filename = f"Facture_{safe_name}_{safe_date}.pdf"
+    if credit:
+        filename = f"Avoir_{filename.removeprefix('Facture_')}"
 
     stem, ext = os.path.splitext(filename)
     filename = unique_invoice_filename(f"{stem}_n{number}{ext}")
@@ -237,7 +253,7 @@ def generate_pdf_invoice(student_name, date_str, duration, montant, parent="", a
     db.session.add(InvoiceDocument(
         filename=filename,
         content=payload,
-        created_at=datetime.now(timezone.utc),
+        created_at=issued_at,
         invoice_number=number,
         montant=float(montant),
         event_key=event_key,
@@ -271,9 +287,20 @@ def invoice_amount(row):
     return amount
 
 
+def effective_invoices():
+    """Count the applicable charge once while keeping every PDF in the archive."""
+    return InvoiceDocument.query.filter(
+        InvoiceDocument.filename.endswith(".pdf"),
+        InvoiceDocument.filename.not_in(select(InvoiceCorrection.original_filename)),
+        InvoiceDocument.filename.not_in(
+            select(InvoiceCorrection.credit_filename).where(InvoiceCorrection.credit_filename.is_not(None))
+        ),
+    )
+
+
 def refresh_urssaf_recap():
     """Summarize invoiced amounts by lesson month."""
-    rows = InvoiceDocument.query.filter(InvoiceDocument.filename.endswith(".pdf")).all()
+    rows = effective_invoices().all()
     totals = {}
     for row in rows:
         amount = invoice_amount(row)

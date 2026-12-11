@@ -6,9 +6,18 @@
 
 {% block content %}
 <a href="{{ url_for('index') }}">Retour aux factures</a>
-<h2>Préparer une correction</h2>
+<h2>{{ 'Préparer un avoir' if alert.cancelled else 'Corriger la facture' }}</h2>
 <section class="card">
     <h3>{{ alert.title }}</h3>
+    {% if alert.cancelled %}
+        <p><strong>Cours annulé</strong></p>
+    {% else %}
+        <p class="correction-duration">{{ 'Durée du cours' if alert.current.duration == alert.original.duration else 'Nouvelle durée' }}
+            <strong>{{ alert.current.duration.rstrip('0').rstrip('.') | replace('.', ',') }}
+                {{ 'heure' if alert.current.duration == '1.00' else 'heures' }}</strong>
+        </p>
+        <p>{{ 'Date du cours' if alert.current.date == alert.original.date else 'Nouvelle date' }} · {{ alert.current.date }}</p>
+    {% endif %}
     <dl>
         <dt>Facture d’origine{% if alert.invoice_number %} n° {{ alert.invoice_number }}{% endif %}</dt>
         <dd>
@@ -17,19 +26,47 @@
             {{ amount(original_amount, 'Montant indisponible') }}
             <a href="{{ url_for('view_file', filename=alert.filename) }}">Ouvrir le PDF original</a>
         </dd>
-        <dt>Dernières données synchronisées</dt>
-        <dd>
-            {% if alert.cancelled %}
-                Cours annulé · {{ amount(corrected_amount, 'À confirmer') }} pour une annulation intégrale
-            {% else %}
-                {{ alert.current.date }} · {{ alert.current.duration | replace('.', ',') }} h ·
-                {{ amount(corrected_amount, 'Montant corrigé à confirmer') }}
-            {% endif %}
-        </dd>
     </dl>
 </section>
 
+{% if can_confirm %}
+<section class="card" aria-label="Confirmer la correction">
+    <form method="post" action="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="calendar_revision" value="{{ calendar_revision }}">
+        <input type="hidden" name="invoice_filename" value="{{ alert.filename }}">
+        {% if error %}<p class="warning" role="alert">{{ error }}</p>{% endif %}
+        <div class="form-group">
+            <label for="corrected-amount">Nouveau montant en euros</label>
+            <input id="corrected-amount" name="corrected_amount" type="text" inputmode="decimal" value="{{ amount_input }}">
+        </div>
+        <div class="form-group">
+            <label for="correction-case">La facture a-t-elle déjà été réglée ?</label>
+            <select id="correction-case" name="case" aria-describedby="correction-documents">
+                <option value="">Sélectionner</option>
+                <option value="unpaid"{% if case == 'unpaid' %} selected{% endif %}>Impayée</option>
+                <option value="paid"{% if case == 'paid' %} selected{% endif %}>Réglée en tout ou partie</option>
+            </select>
+            <p id="correction-documents">Une facture impayée donne lieu à une facture rectificative. Pour une facture réglée, l’application crée un avoir et une nouvelle facture.</p>
+        </div>
+        <fieldset class="correction-decision">
+            <legend>Appliquer la correction ?</legend>
+            <label><input type="radio" name="decision" value="yes" required {% if decision == 'yes' %}checked{% endif %}>
+                Oui, émettre la correction</label>
+            <label><input type="radio" name="decision" value="no" required> Non, revenir aux factures</label>
+        </fieldset>
+        <button type="submit" class="btn">Valider mon choix</button>
+    </form>
+</section>
+{% else %}
 <section class="card">
+    {% if not alert.cancelled %}
+        {% if not alert.original.complete %}
+            <p class="warning">Les données de la facture d’origine doivent être vérifiées.</p>
+        {% else %}
+            <p class="warning">Le cours doit être terminé et présent dans l’agenda synchronisé pour émettre une correction.</p>
+        {% endif %}
+    {% endif %}
     <form method="post" action="{{ url_for('prepare_invoice_correction', event_key=alert.event_key) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         {% if error %}<p class="warning" role="alert">{{ error }}</p>{% endif %}
@@ -45,16 +82,20 @@
         {% if not alert.cancelled %}
             <div class="form-group">
                 <label for="corrected-amount">Montant corrigé en euros</label>
-                <input id="corrected-amount" name="corrected_amount" inputmode="decimal" value="{{ amount_input }}">
+                <input id="corrected-amount" name="corrected_amount" type="text" inputmode="decimal" value="{{ amount_input }}">
             </div>
         {% endif %}
         <button type="submit" class="btn">Afficher l’aperçu</button>
     </form>
 </section>
+{% endif %}
 
 {% if steps %}
     <section class="card" aria-labelledby="invoice-correction-preview">
         <h3 id="invoice-correction-preview">Aperçu de la correction</h3>
+        {% if not alert.cancelled and case == 'test' %}
+            <p>Montant corrigé · {{ amount(corrected_amount, 'À confirmer') }}</p>
+        {% endif %}
         <ul>
             {% for step in steps %}
                 <li>

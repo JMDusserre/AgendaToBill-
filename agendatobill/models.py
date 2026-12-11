@@ -84,6 +84,18 @@ class InvoiceReview(db.Model):
     linked = db.Column(db.Boolean, nullable=False)
 
 
+class InvoiceCorrection(db.Model):
+    """Keep the original, replacement and any credit together in the archive."""
+
+    __tablename__ = "invoice_correction"
+
+    original_filename = db.Column(db.String(255), db.ForeignKey("invoice_document.filename"), primary_key=True)
+    replacement_filename = db.Column(
+        db.String(255), db.ForeignKey("invoice_document.filename"), nullable=False, unique=True,
+    )
+    credit_filename = db.Column(db.String(255), db.ForeignKey("invoice_document.filename"), unique=True)
+
+
 class IssuedLesson(db.Model):
     """Keep the original invoice fields and last observation separately from the PDF."""
 

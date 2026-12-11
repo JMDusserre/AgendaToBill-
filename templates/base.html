@@ -15,6 +15,10 @@
                 <div class="warning">Cours déjà facturé.
                     <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture existante</a>
                 </div>
+            {% elif category == 'corrected_invoice' %}
+                <div class="success">Correction enregistrée.
+                    <a href="{{ url_for('view_file', filename=message) }}">Ouvrir la facture mise à jour</a>
+                </div>
             {% else %}
                 <div class="{{ 'success' if category == 'success' else 'warning' }}">{{ message }}</div>
             {% endif %}
