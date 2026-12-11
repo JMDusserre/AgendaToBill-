@@ -16,6 +16,7 @@ _AMOUNT = re.compile(r"[0-9]{1,9}(?:[.,][0-9]{1,2})?")
 _PDF_LINE = re.compile(r"\(((?:[^\\()\r\n]|\\[^\r\n])*)\)\s+Tj\b")
 _PDF_CREATION = re.compile(r"/CreationDate\s*\((D:[^()]+)\)")
 _UNREADABLE_INVOICE = "Certaines mentions de la facture d’origine restent à vérifier avant d’émettre une correction."
+_CENT = Decimal("0.01")
 CORRECTION_CASES = {
     "test": "Facture fictive",
     "unpaid": "Facture émise et impayée",
@@ -39,11 +40,40 @@ def parse_corrected_amount(value):
     return Decimal(value.replace(",", "."))
 
 
-def suggested_amount(original, current, amount):
-    if amount is None or not original.duration or Decimal(original.duration) <= 0:
+def original_invoice_amount(invoice):
+    """Use the printed amount when readable, or the amount recorded at issuance."""
+    printed = pdf_generator.amount_in_pdf_bytes(invoice.content)
+    for value in (printed, invoice.montant):
+        if value is not None:
+            amount = Decimal(str(value))
+            if amount.is_finite() and amount >= 0:
+                return amount.quantize(_CENT, rounding=ROUND_HALF_UP)
+    return None
+
+
+def suggested_amount(alert, original_amount):
+    if original_amount is None or not alert.original.duration:
         return None
-    proportion = amount * Decimal(current.duration) / Decimal(original.duration)
-    return proportion.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    original_hours = Decimal(alert.original.duration)
+    if original_hours <= 0 or alert.current_seconds <= 0:
+        return None
+    if alert.current.duration == alert.original.duration:
+        return original_amount
+    new_hours = Decimal(str(alert.current_seconds)) / 3600
+    proportion = original_amount * new_hours / original_hours
+    return proportion.quantize(_CENT, rounding=ROUND_HALF_UP)
+
+
+def suggested_amounts(alerts):
+    eligible = [alert for alert in alerts if not alert.cancelled and alert.original.duration]
+    if not eligible:
+        return {}
+    filenames = {alert.filename for alert in eligible}
+    invoices = InvoiceDocument.query.filter(InvoiceDocument.filename.in_(filenames))
+    original_amounts = {invoice.filename: original_invoice_amount(invoice) for invoice in invoices}
+    return {
+        alert.event_key: suggested_amount(alert, original_amounts.get(alert.filename)) for alert in eligible
+    }
 
 
 def lesson_available_for_correction(event_key):
@@ -138,7 +168,7 @@ def issue_correction(event_key, filename, case, amount):
     student, recipient, address, reference = _original_invoice_details(invoice)
     credit = None
     if case == "paid":
-        original_amount = pdf_generator.amount_in_pdf_bytes(invoice.content)
+        original_amount = original_invoice_amount(invoice)
         if original_amount is None:
             raise ValueError(_UNREADABLE_INVOICE)
         credit = pdf_generator.generate_pdf_invoice(

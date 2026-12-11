@@ -26,6 +26,10 @@
             {{ amount(original_amount, 'Montant indisponible') }}
             <a href="{{ url_for('view_file', filename=alert.filename) }}">Ouvrir le PDF original</a>
         </dd>
+        {% if proposed_amount is not none %}
+            <dt>Montant proposé</dt>
+            <dd><strong>{{ amount(proposed_amount, '') }}</strong></dd>
+        {% endif %}
     </dl>
 </section>
 
@@ -39,6 +43,9 @@
         <div class="form-group">
             <label for="corrected-amount">Nouveau montant en euros</label>
             <input id="corrected-amount" name="corrected_amount" type="text" inputmode="decimal" value="{{ amount_input }}">
+            {% if proposed_amount is none %}
+                <p>Vérifie le montant et la durée sur le PDF original, puis saisis le montant corrigé.</p>
+            {% endif %}
         </div>
         <div class="form-group">
             <label for="correction-case">La facture a-t-elle déjà été réglée ?</label>

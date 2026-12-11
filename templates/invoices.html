@@ -91,6 +91,10 @@
                         {{ invoice_schedule('Facture d’origine', alert.original) }}
                         {% if not alert.cancelled %}
                             {{ invoice_schedule('Agenda synchronisé', alert.current) }}
+                            {% set proposed_amount = correction_amounts.get(alert.event_key) %}
+                            {% if proposed_amount is not none %}
+                                <p>Montant proposé <strong>{{ '%.2f' | format(proposed_amount) | replace('.', ',') }} €</strong></p>
+                            {% endif %}
                         {% endif %}
                         <a href="{{ url_for('view_file', filename=alert.filename) }}">
                             {% if alert.invoice_number %}Ouvrir le PDF n° {{ alert.invoice_number }}

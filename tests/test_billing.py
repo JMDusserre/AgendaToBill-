@@ -136,9 +136,11 @@ class BillingTests(unittest.TestCase):
         self.assertFalse(is_all_day(start, start + timedelta(hours=1)))
 
     def test_amount_is_read_from_a_compressed_pdf(self):
-        stream = zlib.compress("Montant total à régler : 22.50 EUR".encode("latin-1"))
-        pdf = b"stream\n" + stream + b"\nendstream"
-        self.assertEqual(pdf_generator.amount_in_pdf_bytes(pdf), 22.5)
+        for amount in ("22.50", "22,50"):
+            with self.subTest(amount=amount):
+                stream = zlib.compress(f"Montant total à régler : {amount} EUR".encode("latin-1"))
+                pdf = b"stream\n" + stream + b"\nendstream"
+                self.assertEqual(pdf_generator.amount_in_pdf_bytes(pdf), 22.5)
 
     def test_process_events_does_not_invent_a_rate_or_rebill(self):
         # Importing app runs storage setup, so point it at a temporary directory first.

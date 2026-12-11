@@ -60,8 +60,10 @@ from agendatobill.invoice_corrections import (
     correction_steps,
     issue_correction,
     lesson_available_for_correction,
+    original_invoice_amount,
     parse_corrected_amount,
     suggested_amount,
+    suggested_amounts,
 )
 from agendatobill.invoice_review import MISSING_ARCHIVE, REVIEW_REQUIRED, InvoiceHistory
 from agendatobill.issued_lessons import lesson_alerts, record_linked_lesson
@@ -386,11 +388,13 @@ def index():
         preview_data, total, warnings = get_preview_data(student_db)
     else:
         preview_data, total, warnings = [], "0.00", []
+    alerts = lesson_alerts()
     return render_template(
         "invoices.html",
         page="factures",
         preview_data=preview_data,
-        lesson_alerts=lesson_alerts(),
+        lesson_alerts=alerts,
+        correction_amounts=suggested_amounts(alerts),
         total=total,
         archives=list_archives_with_info(search_query),
         search_query=search_query,
@@ -668,17 +672,17 @@ def prepare_invoice_correction(event_key):
     invoice = db.session.get(InvoiceDocument, alert.filename)
     if invoice is None:
         abort(404)
-    amount = pdf_generator.amount_in_pdf_bytes(invoice.content)
-    original_amount = Decimal(str(amount)) if amount is not None else None
-    corrected_amount = Decimal("0") if alert.cancelled else suggested_amount(alert.original, alert.current, original_amount)
-    if request.method == "GET" and corrected_amount is not None:
-        amount_input = format(corrected_amount, ".2f").replace(".", ",")
+    original_amount = original_invoice_amount(invoice)
+    proposed_amount = None if alert.cancelled else suggested_amount(alert, original_amount)
+    if proposed_amount is not None and not amount_input.strip():
+        amount_input = format(proposed_amount, ".2f").replace(".", ",")
     can_confirm = (
         not alert.cancelled and alert.original.complete
         and cache_text(BILLING_SNAPSHOT_KEY) != UNAVAILABLE_SNAPSHOT
         and lesson_available_for_correction(event_key)
     )
     steps = []
+    corrected_amount = Decimal("0") if alert.cancelled else None
     if request.method == "POST" and not decision:
         try:
             if case not in CORRECTION_CASES:
@@ -692,7 +696,8 @@ def prepare_invoice_correction(event_key):
             error = str(exc)
     return render_template(
         "invoice_correction.html", page="factures", alert=alert, cases=CORRECTION_CASES, case=case,
-        original_amount=original_amount, corrected_amount=corrected_amount, amount_input=amount_input,
+        original_amount=original_amount, proposed_amount=proposed_amount,
+        corrected_amount=corrected_amount, amount_input=amount_input,
         steps=steps, error=error, can_confirm=can_confirm, decision=decision,
         calendar_revision=current_connection().revision,
     )

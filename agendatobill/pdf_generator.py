@@ -46,7 +46,7 @@ FRENCH_MONTHS = [
     "Janvier", "Février", "Mars", "Avril", "Mai", "Juin",
     "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre",
 ]
-_AMOUNT_IN_PDF = re.compile(r"Montant total .{0,30}?([0-9]+\.[0-9]{2}) EUR")
+_AMOUNT_IN_PDF = re.compile(r"Montant total[^:\r\n]{0,30}:\s*([0-9]+[.,][0-9]{2})\s+EUR\b")
 _COURSE_STAMP = re.compile(r"(\d{2})-(\d{2})-(\d{4})(?:_(\d{4}))?")
 _NUMBER_SUFFIX = re.compile(r"_n([0-9]+)(?:_[0-9]+)?\.pdf\Z", re.IGNORECASE)
 INVOICE_NUMBER_LABEL = re.compile(r"\((?:Facture|Avoir) n° ([0-9]+)\)\s+Tj\b")
@@ -82,7 +82,7 @@ def amount_in_pdf_bytes(content):
     match = _AMOUNT_IN_PDF.search(pdf_plain_text(content))
     if not match:
         return None
-    return float(match.group(1))
+    return float(match.group(1).replace(",", "."))
 
 
 def pdf_text(value):

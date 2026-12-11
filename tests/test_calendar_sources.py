@@ -513,6 +513,24 @@ class CalendarSourceTests(unittest.TestCase):
         self.assertEqual(declined.location, "/#issued-lesson-changes")
         self.assertEqual(self.issued_pdfs(), original)
 
+    def test_suggested_correction_uses_the_archived_amount_when_the_pdf_amount_is_unreadable(self):
+        path, _, original = self.open_duration_correction()
+        with mock.patch.object(pdf_generator, "amount_in_pdf_bytes", return_value=None):
+            self.assertRegex(self.client.get("/").text, r"Montant proposé\s*<strong>100,00 €")
+            form = self.client.get(path).text
+            self.assertIn("Montant proposé", form)
+            self.assertIn('value="100,00"', form)
+        self.assertEqual(self.issued_pdfs(), original)
+
+    def test_suggested_correction_uses_exact_elapsed_time_and_falls_back_to_the_pdf_amount(self):
+        path, fields, _ = self.open_duration_correction()
+        with self.app.app_context():
+            db.session.get(InvoiceDocument, fields["invoice_filename"]).montant = None
+            db.session.commit()
+        self.move_apple_lesson(5 / 3)
+        self.assertRegex(self.client.get("/").text, r"Montant proposé\s*<strong>66,67 €")
+        self.assertIn('value="66,67"', self.client.get(path).text)
+
     def test_confirming_a_duration_correction_issues_one_replacement(self):
         cell = FPDF.cell
 
